@@ -93,5 +93,5 @@ const USAGE: &str = "usage: layerfs-sandbox-helper init|init-inner --spec <file>
                      --spec <file> --inner <pid>:<start> --config <file> --log <file> | clear \
                      --inner <pid>:<start> <point>… | exec \
                      --init <pid> --cgroup <dir> [--command-cgroup <dir>] [--trace <file>] \
-                     [--runtime <dir>] [--image-env <file>] [--stdin inherit] --uid <uid> \
-                     --gid <gid> --cwd <dir> -- <command> …";
+                     [--runtime <dir>] [--image-env <file>] [--caller-env <file>] \
+                     [--stdin inherit] --uid <uid> --gid <gid> --cwd <dir> -- <command> …";

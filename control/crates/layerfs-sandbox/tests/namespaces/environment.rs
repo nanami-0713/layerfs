@@ -179,3 +179,51 @@ fn the_archive_config_gives_the_image_environment() {
     let path = configured_archive(&scratch.base, "twice", DIGEST, twice, layers());
     assert!(rootfs::environment(&path, &image(DIGEST)).is_err());
 }
+
+#[test]
+fn dynamic_linker_caller_variables_roundtrip_and_compose_out_of_band() {
+    let image = texts(&[
+        "LD_LIBRARY_PATH=/image/lib",
+        "LD_DEBUG=files",
+        "KEEP=from-image",
+    ]);
+    let caller = texts(&[
+        "HOME=/layerfs/home",
+        "LD_PRELOAD=/sandbox/libhook.so",
+        "LD_LIBRARY_PATH=/sandbox/lib",
+        "LD_DEBUG=libs",
+        "LD_AUDIT=/sandbox/libaudit.so",
+    ]);
+    let encoded = encode(&caller).unwrap();
+    let decoded = decode(&encoded).unwrap();
+    assert_eq!(decoded, caller);
+
+    // with an image environment: caller LD_* overrides image LD_* while keeping
+    // the default container PATH and unrelated image variables
+    assert_eq!(
+        compose(CONTAINER, &image, &decoded),
+        pairs(&[
+            ("PATH", CONTAINER),
+            ("LD_LIBRARY_PATH", "/sandbox/lib"),
+            ("LD_DEBUG", "libs"),
+            ("KEEP", "from-image"),
+            ("HOME", "/layerfs/home"),
+            ("LD_PRELOAD", "/sandbox/libhook.so"),
+            ("LD_AUDIT", "/sandbox/libaudit.so"),
+        ])
+    );
+
+    // without an image environment (older Sandbox lacking config/image.env):
+    // container PATH plus out-of-band caller entries
+    assert_eq!(
+        compose(CONTAINER, &[], &decoded),
+        pairs(&[
+            ("PATH", CONTAINER),
+            ("HOME", "/layerfs/home"),
+            ("LD_PRELOAD", "/sandbox/libhook.so"),
+            ("LD_LIBRARY_PATH", "/sandbox/lib"),
+            ("LD_DEBUG", "libs"),
+            ("LD_AUDIT", "/sandbox/libaudit.so"),
+        ])
+    );
+}

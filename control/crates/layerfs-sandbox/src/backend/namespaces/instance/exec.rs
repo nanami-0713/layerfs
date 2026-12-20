@@ -3,25 +3,28 @@
 //! capabilities and no-new-privs, and runs the command there. The streams are
 //! the helper's own pipes; nothing of this process's environment reaches it.
 //! Its environment is its image's, then the search path and the request's
-//! (`linux::environment`), which the helper composes from the file the
-//! Sandbox's create wrote; a Sandbox an earlier build made has no such
-//! file, and its command starts from the search path and the request's
+//! (`linux::environment`), which the helper composes from the files the
+//! Sandbox's create and this call wrote (`--image-env` and `--caller-env`)
+//! and sets on the command alone; a Sandbox an earlier build made has no
+//! image file, and its command starts from the search path and the request's
 //! alone. Its standard input is the request's bytes, fed non-blockingly while
 //! the root runs and closed on root exit, or `/dev/null` with none.
-use super::{cgroup, handle::Sandbox};
+use super::{super::linux::environment, cgroup, handle::Sandbox};
 use crate::runtime::stop::{self, ExecSlot, Stop};
 use crate::runtime::trace;
-use crate::spawn::search_path::search_path;
 use crate::spawn::streams;
 use crate::ExecExit;
 use crate::{ExecRequest, RuntimeError, WireFailure};
 use std::{
+    fs::OpenOptions,
     io::{self, Read, Write},
     os::fd::OwnedFd,
+    os::unix::fs::OpenOptionsExt,
     os::unix::net::UnixStream,
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Why a command cannot run in a namespaces Sandbox whose folder has no
@@ -163,16 +166,27 @@ impl Sandbox {
         }
         // the image's environment, which the helper reads and sets on the
         // command alone, so none of it reaches the helper's own process
-        let composed = match std::fs::symlink_metadata(&self.paths.image_environment) {
+        let has_image_env = match std::fs::symlink_metadata(&self.paths.image_environment) {
             Ok(metadata) if metadata.is_file() => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Ok(_) => return Err(self.invalid("the Sandbox's image environment is not a file")),
             Err(error) => return Err(self.io(error)),
         };
-        if composed {
+        if has_image_env {
             command
                 .arg("--image-env")
                 .arg(&self.paths.image_environment);
+        }
+        // the caller's environment, passed out of band in a root-owned 0600
+        // file so dynamic linker variables such as LD_PRELOAD or
+        // LD_LIBRARY_PATH never enter the root host helper's envp
+        let caller_env = CallerEnvFile::write(
+            &self.paths.local.directory.join("config"),
+            &request.environment,
+        )
+        .map_err(|cause| self.failure(cause))?;
+        if let Some(file) = &caller_env {
+            command.arg("--caller-env").arg(file.path());
         }
         command
             .arg("--uid")
@@ -186,16 +200,6 @@ impl Sandbox {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        // with the image's environment the helper sets the search path
-        // first; without it the command inherits this one
-        if !composed {
-            command.env("PATH", search_path());
-        }
-        for entry in &request.environment {
-            if let Some((name, value)) = entry.split_once('=') {
-                command.env(name, value);
-            }
-        }
         // the waiter is admitted before the helper starts: a thread the OS
         // refuses launches neither helper nor command
         let waiter = streams::Waiter::admit().map_err(|error| self.io(error))?;
@@ -241,6 +245,7 @@ impl Sandbox {
             Err(error) => Err(self.aborted(child, group, error)),
         };
         trace::mark("exec.helper_wait");
+        drop(caller_env);
         if let (Some(file), Some(spawned)) = (&traced, spawned) {
             trace::helper(file, spawned);
         }
@@ -316,6 +321,47 @@ fn told(ready: &mut UnixStream, path: &Path, slot: ExecSlot<'_>) -> (Option<io::
         (error.kind() != io::ErrorKind::Interrupted).then_some(error),
         true,
     )
+}
+
+/// A temporary root-owned 0600 file carrying the caller's encoded environment
+/// entries out of band to `layerfs-sandbox-helper`, unlinked on drop.
+struct CallerEnvFile(PathBuf);
+
+impl CallerEnvFile {
+    /// Encodes `entries` (enforcing [`environment::MAX`]) and writes them to a
+    /// new 0600 file inside `directory`. Returns `None` when `entries` produces
+    /// no encoded bytes.
+    fn write(directory: &Path, entries: &[String]) -> Result<Option<Self>, RuntimeError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let encoded = environment::encode(entries)?;
+        if encoded.is_empty() {
+            return Ok(None);
+        }
+        let name = format!(
+            "caller-env-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = directory.join(name);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let guard = Self(path);
+        file.write_all(&encoded)?;
+        Ok(Some(guard))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for CallerEnvFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The Engine's own checks of an ordinary command.
