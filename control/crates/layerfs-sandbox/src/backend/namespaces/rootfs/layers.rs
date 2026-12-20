@@ -76,6 +76,11 @@ pub(super) fn apply(
 /// the directory, is hidden from the layers below. A whiteout with nothing
 /// below it removes nothing.
 fn whiteout(root: &Path, parent: &Path, name: &[u8]) -> Result<(), RuntimeError> {
+    let target = if name == b".wh..opq" || name.starts_with(b".wh..wh.") {
+        None
+    } else {
+        Some(whiteout_target(name)?)
+    };
     // a whiteout hides what a lower layer placed; it never creates the
     // directory it names, so a layer that only hides a path changes nothing
     let Some(directory) = beneath_existing(root, parent)? else {
@@ -97,18 +102,29 @@ fn whiteout(root: &Path, parent: &Path, name: &[u8]) -> Result<(), RuntimeError>
         }
         return Ok(());
     }
-    if name.starts_with(b".wh..wh.") {
+    let Some(target) = target else {
         // aufs bookkeeping of an opaque directory's own metadata: not content
         return Ok(());
-    }
-    if name.is_empty() || name.contains(&b'/') {
-        return Err(refuse("the image archive's whiteout name"));
-    }
-    let hidden = directory.join(OsStr::from_bytes(name));
+    };
+    let hidden = directory.join(target);
     match fs::symlink_metadata(&hidden) {
         Ok(_) => remove_any(&hidden),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Validates a whiteout target name as a single normal filename component so
+/// joining it onto a directory can never name `.`, `..`, or another path.
+fn whiteout_target(name: &[u8]) -> Result<&OsStr, RuntimeError> {
+    if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') || name.contains(&0)
+    {
+        return Err(refuse("the image archive's whiteout name"));
+    }
+    let mut components = Path::new(OsStr::from_bytes(name)).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(component)), None) => Ok(component),
+        _ => Err(refuse("the image archive's whiteout name")),
     }
 }
 
@@ -280,5 +296,79 @@ fn remove_any(path: &Path) -> Result<(), RuntimeError> {
         Err(error) => Err(error.into()),
         Ok(metadata) if metadata.is_dir() => Ok(fs::remove_dir_all(path)?),
         Ok(_) => Ok(fs::remove_file(path)?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{whiteout, whiteout_target};
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, path::Path};
+
+    #[test]
+    fn whiteout_target_accepts_only_single_normal_component() {
+        for valid in [b"file".as_slice(), b".hidden", b"...", b".wh.plnk"] {
+            assert_eq!(whiteout_target(valid).unwrap(), OsStr::from_bytes(valid));
+        }
+        for invalid in [
+            b"".as_slice(),
+            b".",
+            b"..",
+            b"/",
+            b"a/b",
+            b"a/",
+            b"./a",
+            b"../a",
+            b"a\0b",
+            b"\0",
+        ] {
+            let error = whiteout_target(invalid).unwrap_err();
+            assert!(
+                format!("{error}").contains("whiteout name"),
+                "{invalid:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn whiteout_refuses_dot_and_dotdot_and_preserves_opaque_metadata() {
+        let base = std::env::temp_dir().join(format!(
+            "layerfs-whiteout-unit-{}-{}",
+            std::process::id(),
+            crate::ContainerId::random().unwrap().as_str()
+        ));
+        let staging = base.join("staging");
+        let subdir = staging.join("subdir");
+        let canary = base.join("sibling-canary.txt");
+        fs::create_dir_all(&subdir).unwrap();
+        fs::write(&canary, b"intact\n").unwrap();
+        fs::write(subdir.join("old"), b"old\n").unwrap();
+        fs::write(staging.join("gone"), b"gone\n").unwrap();
+
+        for (parent, name) in [
+            (Path::new(""), b"..".as_slice()),
+            (Path::new(""), b"."),
+            (Path::new(""), b""),
+            (Path::new("subdir"), b".."),
+            (Path::new("subdir"), b"."),
+            (Path::new("missing"), b".."),
+        ] {
+            let error = whiteout(&staging, parent, name).unwrap_err();
+            assert!(
+                format!("{error}").contains("whiteout name"),
+                "{parent:?} {name:?}: {error}"
+            );
+            assert!(canary.exists(), "sibling canary was deleted");
+        }
+
+        // Valid AUFS metadata and opaque/normal whiteouts continue to work.
+        whiteout(&staging, Path::new("subdir"), b".wh..wh.meta").unwrap();
+        assert!(subdir.join("old").exists());
+        whiteout(&staging, Path::new("subdir"), b".wh..opq").unwrap();
+        assert!(!subdir.join("old").exists());
+        whiteout(&staging, Path::new(""), b"gone").unwrap();
+        assert!(!staging.join("gone").exists());
+        assert!(canary.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
