@@ -13,6 +13,16 @@ use layerfs_store::admin::open::args::{OpenArgs, PgSelection};
 use layerfs_store::admin::record::store::StoreRecord;
 use layerfs_store::data::project::record::project::ProjectRecord;
 
+/// The project and Branch namespace a folder-scoped Workspace call's
+/// Workspace must belong to (D4), checked by the worker before any effect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceScope {
+    /// The project, `<store>/<project>`.
+    pub project: String,
+    /// The Branch namespace prefix (`<branch>.`); missing fails closed.
+    pub branch: Option<String>,
+}
+
 /// One host operation as a caller sends it to its machine's worker.
 pub struct Sent {
     /// The operation and its fields.
@@ -41,9 +51,9 @@ pub struct Sent {
     /// one's record and, for a PostgreSQL Store an operation dials, its
     /// resolved server.
     pub others: Vec<(String, StoreRecord, Option<PgSelection>)>,
-    /// The project a folder-scoped Workspace call's Workspace must be of
-    /// (D4), checked by the worker before any effect.
-    pub scope: Option<String>,
+    /// The project and Branch namespace a folder-scoped Workspace call's
+    /// Workspace must belong to (D4), checked by the worker before any effect.
+    pub scope: Option<WorkspaceScope>,
 }
 
 fn text(value: &str) -> SdkValue {
@@ -233,7 +243,15 @@ pub fn encode(sent: &Sent) -> Result<SdkValue, SdkRefusal> {
             .collect();
         frame.push(("others", SdkValue::List(others)));
     }
-    frame.extend(sent.scope.as_deref().map(|scope| ("scope", text(scope))));
+    if let Some(scope) = &sent.scope {
+        frame.push(("scope", text(&scope.project)));
+        frame.extend(
+            scope
+                .branch
+                .as_deref()
+                .map(|branch| ("scope_branch", text(branch))),
+        );
+    }
     let more = fields(&sent.call, &sent.message, sent.sandbox.as_deref());
     frame.push(("more", map(more)));
     Ok(map(frame))
@@ -289,6 +307,26 @@ pub fn decode(frame: &SdkValue) -> Result<Sent, SdkRefusal> {
     let sent_project = frame.get("project_record").cloned().unwrap_or_default();
     let more = frame.get("more").cloned().unwrap_or_default();
     let deploy = frame.get("deploy").cloned().unwrap_or_default();
+    let scope = match (
+        frame.get("scope").filter(|v| !matches!(v, SdkValue::Null)),
+        frame
+            .get("scope_branch")
+            .filter(|v| !matches!(v, SdkValue::Null)),
+    ) {
+        (None, None) => None,
+        (project, branch) => Some(WorkspaceScope {
+            project: project
+                .and_then(|v| match v {
+                    SdkValue::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            branch: branch.and_then(|v| match v {
+                SdkValue::Text(text) => Some(text.clone()),
+                _ => None,
+            }),
+        }),
+    };
     Ok(Sent {
         call: call(op, &more),
         message: Message::read(more.get("message")),
@@ -306,7 +344,7 @@ pub fn decode(frame: &SdkValue) -> Result<Sent, SdkRefusal> {
         machine: frame.get_text("machine").map(str::to_owned),
         reach_hint: frame.get_text("reach_hint").map(str::to_owned),
         others,
-        scope: frame.get_text("scope").map(str::to_owned),
+        scope,
     })
 }
 

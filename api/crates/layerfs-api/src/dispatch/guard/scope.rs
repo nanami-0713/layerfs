@@ -26,6 +26,12 @@ pub const NAMESPACE: &str = "namespace";
 /// project there, before any effect (records layout 4, D4).
 pub const IN_PROJECT: &str = "in_project";
 
+/// The argument a scoped call on a Workspace carries to its family: the
+/// scope's Branch namespace prefix, which only a scope sets. A machine's
+/// worker checks that the Workspace's recorded Branch belongs to
+/// `<in_branch>.` before any effect.
+pub const IN_BRANCH: &str = "in_branch";
+
 /// The minimum directory a scoped file write may create.
 pub const FILE_PARENT_FLOOR: &str = "file_parent_floor";
 
@@ -314,13 +320,19 @@ impl Scope {
                 set(&mut args, "branch", self.compose("main")?);
             }
             Rule::WorkspaceExec => {
+                let branch = self.branch.clone().ok_or_else(|| out("branch"))?;
                 // the command starts in the scope's folder of the Workspace
                 let command = args.get_text("command").unwrap_or("").to_owned();
                 let folder = format!(".{}", self.folder).replace('\'', "'\\''");
                 set(&mut args, "command", format!("cd '{folder}' && {command}"));
                 set(&mut args, IN_PROJECT, self.project.clone());
+                set(&mut args, IN_BRANCH, branch);
             }
-            Rule::Workspace => set(&mut args, IN_PROJECT, self.project.clone()),
+            Rule::Workspace => {
+                let branch = self.branch.clone().ok_or_else(|| out("branch"))?;
+                set(&mut args, IN_PROJECT, self.project.clone());
+                set(&mut args, IN_BRANCH, branch);
+            }
         }
         Ok(args)
     }
@@ -342,14 +354,25 @@ impl Scope {
         }
     }
 
-    /// A `workspace` call's Workspace must be one of the scope's project
-    /// (records layout 4, D4): its record in the home names that project.
-    /// A Workspace with no record here, in a Sandbox on a machine other
-    /// than the host, is its machine's worker's: admitted when the Sandbox
-    /// runs a daemon of the scope's Store, and the worker checks its record
-    /// against the call's [`IN_PROJECT`] before any effect. A mount names
-    /// its project itself ([`Rule::WorkspaceMount`]). Checked in `home`
-    /// before dispatch; other calls pass.
+    /// Whether `branch` belongs to this scope's `<branch>.` namespace.
+    fn owns_branch(&self, branch: Option<&str>) -> bool {
+        let (Some(prefix), Some(branch)) = (self.branch.as_deref(), branch) else {
+            return false;
+        };
+        branch
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
+    }
+
+    /// A `workspace` call's Workspace must belong to the scope's project and
+    /// `<branch>.` namespace (records layout 4, D4): its record in the home
+    /// names that project and a Branch in that namespace. A Workspace with
+    /// no record here, in a Sandbox on a machine other than the host, is its
+    /// machine's worker's: admitted when the Sandbox runs a daemon of the
+    /// scope's Store, and the worker checks its record against the call's
+    /// [`IN_PROJECT`] and [`IN_BRANCH`] before any effect. A mount names its
+    /// project itself ([`Rule::WorkspaceMount`]). Checked in `home` before
+    /// dispatch; other calls pass.
     pub fn owns(&self, home: &Path, call: &Call, args: &SdkValue) -> Result<(), SdkRefusal> {
         let (sandbox, workspace) = match call.scope {
             // a host mount (`--host`) is in the built-in host environment
@@ -369,12 +392,20 @@ impl Scope {
         let Some(workspace) = workspace else {
             return Ok(());
         };
+        if self.branch.is_none() {
+            return Err(out("workspace"));
+        }
         let Some(record) = layerfs_sandbox::status::inventory::sandbox(home, sandbox)? else {
             return Err(out("sandbox"));
         };
         let folder = record.dir(home);
         match layerfs_sandbox::record::discovery::workspace_at(&folder, workspace)? {
-            Some(found) if found.qualified().as_deref() == Some(self.project.as_str()) => Ok(()),
+            Some(found)
+                if found.qualified().as_deref() == Some(self.project.as_str())
+                    && self.owns_branch(found.branch()) =>
+            {
+                Ok(())
+            }
             Some(_) => Err(out("workspace")),
             // the host machine's Workspace records are this home's
             None if record.machine() == layerfs_home::names::HOST_MACHINE => Err(out("workspace")),

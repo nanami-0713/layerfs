@@ -235,7 +235,7 @@ fn a_scoped_workspace_call_needs_a_workspace_of_its_project() {
         )
         .unwrap();
     }
-    // Workspace `w` of shop/api and `o` of shop/other in Sandbox `mine`
+    // Workspace `w` of shop/api (in `agent.` namespace) and `o` of shop/other in Sandbox `mine`
     let records = paths::sandbox_dir(&home, "mine").join("workspace");
     std::fs::create_dir_all(&records).unwrap();
     for (n, name, project) in [(1u8, "w", "api"), (2, "o", "other")] {
@@ -244,7 +244,7 @@ fn a_scoped_workspace_call_needs_a_workspace_of_its_project() {
             id.clone(),
             Some(name),
             (project, "shop"),
-            ("main", &format!("/w/{n}")),
+            ("agent.main", &format!("/w/{n}")),
             i64::from(n),
         )
         .write(&records.join(format!("{id}.json")))
@@ -303,7 +303,14 @@ fn a_scoped_workspace_call_needs_a_workspace_of_its_project() {
             .owns(&home, layerfs_api::find("workspace.status").unwrap(), &ours)
             .unwrap();
     }
-    for name in ["workspace.status", "workspace.commit", "workspace.exec"] {
+    for name in [
+        "workspace.status",
+        "workspace.changes",
+        "workspace.commit",
+        "workspace.unmount",
+        "workspace.cancel",
+        "workspace.exec",
+    ] {
         let spec = layerfs_api::find(name).unwrap();
         let given = map(&[
             ("workspace", t("remote:unrecorded")),
@@ -311,6 +318,7 @@ fn a_scoped_workspace_call_needs_a_workspace_of_its_project() {
         ]);
         let applied = scoped.apply(spec, given).unwrap();
         assert_eq!(applied.get_text("in_project"), Some("shop/api"), "{name}");
+        assert_eq!(applied.get_text("in_branch"), Some("agent"), "{name}");
     }
     scoped
         .owns(
@@ -339,6 +347,152 @@ fn a_scoped_workspace_call_needs_a_workspace_of_its_project() {
         ],
     );
     assert!(refused.unwrap_err().1.contains("out of scope: project"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_scoped_workspace_call_enforces_its_branch_namespace() {
+    let home = tempdir("ws-branch-ns");
+    home::open(&home).unwrap();
+    for (name, machine) in [
+        ("mine", layerfs_home::names::HOST_MACHINE),
+        ("remote", "box"),
+    ] {
+        let record = paths::sandbox_record(&home, name);
+        write_record(
+            &record,
+            &SdkValue::map([
+                ("layout", SdkValue::Int(4)),
+                ("name", t(name)),
+                ("machine", t(machine)),
+                (
+                    "daemons",
+                    SdkValue::List(vec![SdkValue::map([
+                        ("store", t("shop")),
+                        ("state", t("started")),
+                    ])]),
+                ),
+            ]),
+        )
+        .unwrap();
+    }
+    let records = paths::sandbox_dir(&home, "mine").join("workspace");
+    std::fs::create_dir_all(&records).unwrap();
+    for (n, name, branch) in [
+        (1u8, "ws-a", "ns-a.main"),
+        (2, "ws-a-feat", "ns-a.feat"),
+        (3, "ws-b", "ns-b.main"),
+        (4, "ws-main", "main"),
+        (5, "ws-release", "release"),
+        (6, "ws-ns", "ns.main"),
+        (7, "ws-ns2", "ns2.main"),
+        (8, "ws-ns-bare", "ns"),
+    ] {
+        let id = format!("{n:064x}");
+        layerfs_sandbox::record::WorkspaceRecord::mounted(
+            id.clone(),
+            Some(name),
+            ("api", "shop"),
+            (branch, &format!("/w/{n}")),
+            i64::from(n),
+        )
+        .write(&records.join(format!("{id}.json")))
+        .unwrap();
+    }
+    // A workspace record missing its branch field must fail closed
+    let missing_id = format!("{:064x}", 9u8);
+    write_record(
+        &records.join(format!("{missing_id}.json")),
+        &SdkValue::map([
+            ("v", SdkValue::Int(1)),
+            ("id", t(&missing_id)),
+            ("name", t("ws-no-branch")),
+            ("project", t("api")),
+            ("store", t("shop")),
+            ("path", t("/w/9")),
+            ("namespace", SdkValue::Int(9)),
+        ]),
+    )
+    .unwrap();
+
+    let ns_a = scope("shop/api", Some("ns-a"));
+    let ns = scope("shop/api", Some("ns"));
+    let no_branch = scope("shop/api", None);
+
+    // Allowed: workspaces in the caller's own `<branch>.` namespace
+    for ws in ["mine:ws-a", "mine:ws-a-feat"] {
+        ns_a.owns(
+            &home,
+            layerfs_api::find("workspace.status").unwrap(),
+            &map(&[("workspace", t(ws))]),
+        )
+        .unwrap();
+    }
+    ns.owns(
+        &home,
+        layerfs_api::find("workspace.status").unwrap(),
+        &map(&[("workspace", t("mine:ws-ns"))]),
+    )
+    .unwrap();
+
+    // Refused through full call dispatch across all 6 workspace calls:
+    // cross-namespace (`ns-a` -> `ns-b.main`), unscoped (`main`, `release`),
+    // missing branch field, and prefix collision (`ns` -> `ns2.main`, `ns`)
+    let all_ws_calls: &[(&str, &[(&str, SdkValue)])] = &[
+        ("workspace.exec", &[("command", t("true"))]),
+        ("workspace.commit", &[]),
+        ("workspace.unmount", &[]),
+        ("workspace.cancel", &[]),
+        ("workspace.status", &[]),
+        ("workspace.changes", &[]),
+    ];
+    for (scoped, ws, label) in [
+        (&ns_a, "mine:ws-b", "cross-namespace"),
+        (&ns_a, "mine:ws-main", "unscoped main"),
+        (&ns_a, "mine:ws-release", "unscoped release"),
+        (&ns_a, "mine:ws-no-branch", "missing branch"),
+        (&ns, "mine:ws-ns2", "prefix collision ns2.main"),
+        (&ns, "mine:ws-ns-bare", "prefix collision bare ns"),
+    ] {
+        for (call_name, extra) in all_ws_calls {
+            let mut args = vec![("workspace", t(ws))];
+            args.extend(extra.iter().cloned());
+            let refused = call(&home, Some(scoped), call_name, &args).unwrap_err();
+            assert_eq!(refused.0, "InvalidInput", "{label} {call_name}: {refused:?}");
+            assert!(
+                refused.1.contains("out of scope: workspace"),
+                "{label} {call_name}: {refused:?}"
+            );
+        }
+    }
+
+    // Missing `scope.branch`: refused by Scope::apply (`out of scope: branch`)
+    // and by Scope::owns directly (`out of scope: workspace`), local & remote
+    for (call_name, extra) in all_ws_calls {
+        let mut args = vec![("workspace", t("mine:ws-a"))];
+        args.extend(extra.iter().cloned());
+        let refused = call(&home, Some(&no_branch), call_name, &args).unwrap_err();
+        assert_eq!(refused.0, "InvalidInput", "no_branch {call_name}: {refused:?}");
+        assert!(
+            refused.1.contains("out of scope: branch"),
+            "no_branch {call_name}: {refused:?}"
+        );
+        for ws in ["mine:ws-a", "remote:unrecorded"] {
+            let owns_err = no_branch
+                .owns(
+                    &home,
+                    layerfs_api::find(call_name).unwrap(),
+                    &map(&[("workspace", t(ws))]),
+                )
+                .unwrap_err();
+            assert_eq!(owns_err.code, "InvalidInput");
+            assert!(
+                owns_err.message.contains("out of scope: workspace"),
+                "no_branch owns {call_name} {ws}: {owns_err:?}"
+            );
+        }
+    }
+
     std::fs::remove_dir_all(home).unwrap();
 }
 

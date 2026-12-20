@@ -13,7 +13,7 @@ use layerfs_sandbox::family::sandbox_of;
 use layerfs_sandbox::record::{SandboxRecord, WorkspaceRecord};
 use layerfs_sandbox::route::direct;
 use layerfs_sandbox::route::machine::send::{on_machine, reach, Asked};
-use layerfs_sandbox::route::machine::{Call, Message};
+use layerfs_sandbox::route::machine::{Call, Message, WorkspaceScope};
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, SdkRefusal>;
@@ -121,9 +121,9 @@ pub struct CommitRequest {
     pub expected: Option<String>,
     /// Who makes the Commit (#1104).
     pub caller: Option<String>,
-    /// The project a folder scope binds the call to (D4): the side that
-    /// keeps the Workspace's record refuses one of another project.
-    pub scope: Option<String>,
+    /// The project and Branch namespace a folder scope binds the call to
+    /// (D4): the side that keeps the Workspace's record refuses any other.
+    pub scope: Option<WorkspaceScope>,
 }
 
 /// `workspace.unmount(ws, { discard, force })`.
@@ -135,9 +135,9 @@ pub struct UnmountRequest {
     pub discard: Option<bool>,
     /// `force`, when sent.
     pub force: Option<bool>,
-    /// The project a folder scope binds the call to (D4): the side that
-    /// keeps the Workspace's record refuses one of another project.
-    pub scope: Option<String>,
+    /// The project and Branch namespace a folder scope binds the call to
+    /// (D4): the side that keeps the Workspace's record refuses any other.
+    pub scope: Option<WorkspaceScope>,
 }
 
 /// `workspace.status(ws, { path })`.
@@ -151,9 +151,9 @@ pub struct StatusRequest {
     pub after: Option<String>,
     /// One page of at most this many overlay rows.
     pub limit: Option<i64>,
-    /// The project a folder scope binds the call to (D4): the side that
-    /// keeps the Workspace's record refuses one of another project.
-    pub scope: Option<String>,
+    /// The project and Branch namespace a folder scope binds the call to
+    /// (D4): the side that keeps the Workspace's record refuses any other.
+    pub scope: Option<WorkspaceScope>,
 }
 
 /// The Branch name a fix forks from main in `project`: `work`, or the first
@@ -430,20 +430,20 @@ pub(crate) struct At {
     /// The Workspace's record in the home, for an exec or a cancel on a
     /// Sandbox this host reaches: this home keeps the command's record too.
     pub(crate) workspace: Option<WorkspaceRecord>,
-    /// The project a folder scope binds the call to (D4).
-    pub(crate) scope: Option<String>,
+    /// The project and Branch namespace a folder scope binds the call to (D4).
+    pub(crate) scope: Option<WorkspaceScope>,
 }
 
 /// Starts a call on `ws`: a status (`reads`) is not refused while an
 /// intent holds the Sandbox; an exec (`exec`) on a Sandbox whose daemon
 /// this host reaches has its directory checked here. `scope` is the
-/// project a folder scope binds it to (D4), sent to the worker that keeps
-/// its record.
+/// project and Branch namespace a folder scope binds it to (D4), sent to
+/// the worker that keeps its record.
 pub(crate) fn at(
     home: &Path,
     ws: &str,
     (reads, exec): (bool, bool),
-    scope: Option<&str>,
+    scope: Option<&WorkspaceScope>,
 ) -> Result<At> {
     let home = home.to_path_buf();
     let ws = WorkspaceRef::parse(ws)?;
@@ -499,7 +499,7 @@ pub(crate) fn at(
         directory,
         forwarded,
         workspace,
-        scope: scope.map(str::to_owned),
+        scope: scope.cloned(),
     })
 }
 
@@ -527,7 +527,7 @@ fn changing(events: &mut Events<'_>, at: At, call: Call, message: Message) -> Ou
 
 /// `workspace.commit`: the Workspace's changes as one Commit.
 pub fn commit(home: &Path, events: &mut Events<'_>, request: &CommitRequest) -> Outcome {
-    let at = at(home, &request.ws, (false, false), request.scope.as_deref())?;
+    let at = at(home, &request.ws, (false, false), request.scope.as_ref())?;
     let call = Call::Commit {
         path: Some(at.path.clone()),
         force: request.force,
@@ -603,7 +603,7 @@ fn held_fix(mut refusal: SdkRefusal, ws: &str, discard: bool, nfs: bool) -> SdkR
 /// records: they are settled here first (refused `Busy`, or cancelled with
 /// `force`); every other side settles its own.
 pub fn unmount(home: &Path, events: &mut Events<'_>, request: &UnmountRequest) -> Outcome {
-    let at = at(home, &request.ws, (false, false), request.scope.as_deref())?;
+    let at = at(home, &request.ws, (false, false), request.scope.as_ref())?;
     if at.forwarded {
         let dir = at.record.dir(&at.home);
         let by_path = at.path.starts_with('/');
@@ -632,7 +632,7 @@ pub fn unmount(home: &Path, events: &mut Events<'_>, request: &UnmountRequest) -
 
 /// `workspace.status`: the Workspace's state; it starts no machine (P4).
 pub fn status(home: &Path, events: &mut Events<'_>, request: &StatusRequest) -> Outcome {
-    let at = at(home, &request.ws, (true, false), request.scope.as_deref())?;
+    let at = at(home, &request.ws, (true, false), request.scope.as_ref())?;
     let call = Call::Status {
         path: Some(at.path.clone()),
         under: request.path.clone(),
