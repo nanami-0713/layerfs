@@ -327,3 +327,297 @@ fn the_json_form_refuses_like_the_table_call() {
     assert!(!branches(&home).iter().any(|n| n == "agent.x"));
     cleanup(home, folder);
 }
+
+fn head_of(home: &Path, branch: &str) -> String {
+    let info = ok(home, "branch.get", &[p(), ("branch", t(branch))]);
+    info.get_text("commit").unwrap().to_owned()
+}
+
+#[test]
+fn file_cp_refuses_every_from_reference_outside_the_namespace_before_any_effect() {
+    let (home, folder) = project();
+    let scoped = scope();
+    // Put files inside `/web` on `main`, `other`, `agent-b.main`, and `agent.work`,
+    // and create a target branch `agent.dst` inside the scope's namespace.
+    ok(
+        &home,
+        "branch.fork",
+        &[p(), ("name", t("agent.dst")), ("from", t("main"))],
+    );
+    ok(
+        &home,
+        "file.mkdir",
+        &[
+            p(),
+            ("branch", t("agent.dst")),
+            ("path", t("/web")),
+            ("message", t("create web dir")),
+        ],
+    );
+    ok(
+        &home,
+        "branch.fork",
+        &[p(), ("name", t("agent-b.main")), ("from", t("main"))],
+    );
+    for (branch, body) in [
+        ("other", "secret-other\n"),
+        ("agent-b.main", "secret-agent-b\n"),
+        ("agent.work", "allowed-work\n"),
+    ] {
+        ok(
+            &home,
+            "file.write",
+            &[
+                p(),
+                ("branch", t(branch)),
+                ("path", t("/web/secret.txt")),
+                ("content", t(body)),
+                ("message", t(&format!("write {branch}"))),
+            ],
+        );
+    }
+    let other_commit = head_of(&home, "other");
+    let before = head_of(&home, "agent.dst");
+
+    let cases: &[(&str, &str, &str)] = &[
+        // composed to `agent.other`, which does not exist
+        ("from other branch", "other", "NotFound"),
+        // composed to `agent.main`, which does not exist (never reads project `main`)
+        ("from main", "main", "NotFound"),
+        // composed to `agent.agent-b.main`, which does not exist
+        ("from another namespace", "agent-b.main", "NotFound"),
+        // composed to `agent.<prefix>`, which is neither a Branch nor id-shaped
+        (
+            "from outside commit prefix",
+            &other_commit[..12],
+            "NotFound",
+        ),
+        // 66-char commit id exceeds history_name length -> refused before dispatch
+        (
+            "from outside commit id",
+            &other_commit,
+            "out of scope: branch",
+        ),
+        // out of grammar -> refused before dispatch
+        ("from outside grammar", "../other", "out of scope: branch"),
+        ("from uppercase slash", "A/b", "out of scope: branch"),
+    ];
+
+    for (what, from, expected) in cases {
+        let refused = call(
+            &home,
+            Some(&scoped),
+            "file.cp",
+            &[
+                p(),
+                ("branch", t("dst")),
+                ("path", t("/web/secret.txt")),
+                ("to", t("/web/leaked.txt")),
+                ("from", t(from)),
+            ],
+        )
+        .expect_err(what);
+        match expected.strip_prefix("out of scope") {
+            Some(_) => {
+                assert_eq!(refused.0, "InvalidInput", "{what}: {refused:?}");
+                assert!(refused.1.contains(expected), "{what}: {refused:?}");
+            }
+            None => assert_eq!(refused.0, *expected, "{what}: {refused:?}"),
+        }
+        assert_eq!(head_of(&home, "agent.dst"), before, "{what}: dst moved");
+    }
+
+    // `file.apply` with `op: "cp"` enforces the same namespace rules and refuses raw `at`.
+    for (what, change, expected) in [
+        (
+            "apply cp from other",
+            map(&[
+                ("op", t("cp")),
+                ("path", t("/web/secret.txt")),
+                ("to", t("/web/leaked.txt")),
+                ("from", t("other")),
+            ]),
+            "NotFound",
+        ),
+        (
+            "apply cp from outside commit id",
+            map(&[
+                ("op", t("cp")),
+                ("path", t("/web/secret.txt")),
+                ("to", t("/web/leaked.txt")),
+                ("from", t(&other_commit)),
+            ]),
+            "out of scope: branch",
+        ),
+        (
+            "apply cp with raw at",
+            map(&[
+                ("op", t("cp")),
+                ("path", t("/web/secret.txt")),
+                ("to", t("/web/leaked.txt")),
+                ("at", t("agent-b.main")),
+            ]),
+            "out of scope: branch",
+        ),
+    ] {
+        let refused = call(
+            &home,
+            Some(&scoped),
+            "file.apply",
+            &[
+                p(),
+                ("branch", t("dst")),
+                ("changes", SdkValue::List(vec![change])),
+            ],
+        )
+        .expect_err(what);
+        match expected.strip_prefix("out of scope") {
+            Some(_) => {
+                assert_eq!(refused.0, "InvalidInput", "{what}: {refused:?}");
+                assert!(refused.1.contains(expected), "{what}: {refused:?}");
+            }
+            None => assert_eq!(refused.0, *expected, "{what}: {refused:?}"),
+        }
+        assert_eq!(head_of(&home, "agent.dst"), before, "{what}: dst moved");
+    }
+
+    cleanup(home, folder);
+}
+
+#[test]
+fn file_cp_and_mv_inside_the_namespace_still_work() {
+    let (home, folder) = project();
+    let scoped = scope();
+    ok(
+        &home,
+        "branch.fork",
+        &[p(), ("name", t("agent.dst")), ("from", t("main"))],
+    );
+    ok(
+        &home,
+        "file.mkdir",
+        &[
+            p(),
+            ("branch", t("agent.dst")),
+            ("path", t("/web")),
+            ("message", t("create web dir")),
+        ],
+    );
+    ok(
+        &home,
+        "file.write",
+        &[
+            p(),
+            ("branch", t("agent.work")),
+            ("path", t("/web/src.txt")),
+            ("content", t("from-agent-work\n")),
+            ("message", t("seed work")),
+        ],
+    );
+
+    // Scoped `file.cp --from work` resolves to `agent.work` and copies the file.
+    call(
+        &home,
+        Some(&scoped),
+        "file.cp",
+        &[
+            p(),
+            ("branch", t("dst")),
+            ("path", t("/web/src.txt")),
+            ("to", t("/web/copied.txt")),
+            ("from", t("work")),
+        ],
+    )
+    .unwrap();
+    let read = call(
+        &home,
+        Some(&scoped),
+        "file.read",
+        &[p(), ("branch", t("dst")), ("path", t("/web/copied.txt"))],
+    )
+    .unwrap();
+    assert_eq!(read.get_text("text"), Some("from-agent-work\n"));
+
+    // Scoped `file.cp` without `--from` copies within the target branch.
+    call(
+        &home,
+        Some(&scoped),
+        "file.cp",
+        &[
+            p(),
+            ("branch", t("dst")),
+            ("path", t("/web/copied.txt")),
+            ("to", t("/web/local-copy.txt")),
+        ],
+    )
+    .unwrap();
+    let read = call(
+        &home,
+        Some(&scoped),
+        "file.read",
+        &[
+            p(),
+            ("branch", t("dst")),
+            ("path", t("/web/local-copy.txt")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(read.get_text("text"), Some("from-agent-work\n"));
+
+    // Scoped `file.mv` still treats `from` as a path inside the scope folder.
+    call(
+        &home,
+        Some(&scoped),
+        "file.mv",
+        &[
+            p(),
+            ("branch", t("dst")),
+            ("from", t("/web/local-copy.txt")),
+            ("to", t("/web/moved.txt")),
+        ],
+    )
+    .unwrap();
+    let read = call(
+        &home,
+        Some(&scoped),
+        "file.read",
+        &[p(), ("branch", t("dst")), ("path", t("/web/moved.txt"))],
+    )
+    .unwrap();
+    assert_eq!(read.get_text("text"), Some("from-agent-work\n"));
+
+    // Scoped `file.apply` with `op: "cp"` and `from: "work"` resolves to `agent.work`.
+    call(
+        &home,
+        Some(&scoped),
+        "file.apply",
+        &[
+            p(),
+            ("branch", t("dst")),
+            (
+                "changes",
+                SdkValue::List(vec![map(&[
+                    ("op", t("cp")),
+                    ("path", t("/web/src.txt")),
+                    ("to", t("/web/applied-copy.txt")),
+                    ("from", t("work")),
+                ])]),
+            ),
+        ],
+    )
+    .unwrap();
+    let read = call(
+        &home,
+        Some(&scoped),
+        "file.read",
+        &[
+            p(),
+            ("branch", t("dst")),
+            ("path", t("/web/applied-copy.txt")),
+        ],
+    )
+    .unwrap();
+    assert_eq!(read.get_text("text"), Some("from-agent-work\n"));
+
+    cleanup(home, folder);
+}
