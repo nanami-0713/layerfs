@@ -19,10 +19,12 @@
 
 pub mod apple_double;
 pub mod kernel;
+mod peer;
 pub(crate) mod procedures;
 pub mod protocol;
 mod server;
 
 pub use kernel::Released;
+pub use peer::PeerCheck;
 pub use procedures::program::TRANSFER_WINDOW;
 pub use server::{Count, ExportConfig, Refresher, Server};

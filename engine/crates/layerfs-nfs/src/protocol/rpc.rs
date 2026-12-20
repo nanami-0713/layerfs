@@ -302,7 +302,7 @@ fn unix_credentials(body: &[u8]) -> Result<UnixCredentials, Garbage> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(UnixCredentials { uid, gid, groups })
 }
-fn denied_auth(xid: u32) -> Vec<u8> {
+pub fn denied_auth(xid: u32) -> Vec<u8> {
     let mut reply = Writer::new();
     reply.u32(xid).u32(REPLY).u32(MSG_DENIED).u32(AUTH_ERROR);
     reply.u32(AUTH_TOOWEAK);

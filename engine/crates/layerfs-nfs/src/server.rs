@@ -8,11 +8,12 @@
 //! so no call is running when references are released.
 use crate::{
     kernel::{mutation::Tickets, Kernel, Released},
+    peer::{self, PeerCheck},
     procedures::{
         mount,
         program::{self, Policy},
     },
-    protocol::rpc::{self, Accept, Refused},
+    protocol::rpc::{self, Accept, Credentials, Refused},
 };
 use layerfs_overlay::KernelMount;
 use layerfs_vfs::ports::mount::MountServices;
@@ -59,6 +60,10 @@ pub struct ExportConfig {
     /// Maximum AppleDouble companion index entries held at once;
     /// [`crate::apple_double::companions::HELD`] by default.
     pub companions_held: usize,
+    /// Optional peer socket verifier invoked on each accepted TCP connection
+    /// before spawning a serving thread. When `None`, the default platform
+    /// loopback peer check runs.
+    pub peer_check: Option<PeerCheck>,
 }
 impl ExportConfig {
     /// A writable export of "/" shown as `uid`:`gid`, refusing AppleDouble
@@ -75,6 +80,7 @@ impl ExportConfig {
             companion_spill_dir: None,
             companion_resident_bytes: crate::apple_double::companions::RESIDENT_BYTES,
             companions_held: crate::apple_double::companions::HELD,
+            peer_check: None,
         }
     }
 }
@@ -167,10 +173,19 @@ struct Shared {
     verifier: [u8; 8],
     config: ExportConfig,
     counters: Counters,
+    mount_locked: AtomicBool,
     stopping: AtomicBool,
     exited: AtomicBool,
     joined: AtomicBool,
     connections: Mutex<Vec<(TcpStream, JoinHandle<()>)>>,
+}
+impl Shared {
+    fn peer_allowed(&self, peer: SocketAddr, local: SocketAddr) -> bool {
+        match &self.config.peer_check {
+            Some(check) => check.allows(peer, local),
+            None => peer::default_allows(peer, local, self.config.uid),
+        }
+    }
 }
 /// A running export.
 pub struct Server {
@@ -201,6 +216,7 @@ impl Server {
             verifier: fresh_verifier(),
             config,
             counters: Counters::default(),
+            mount_locked: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             joined: AtomicBool::new(false),
@@ -275,6 +291,10 @@ impl Server {
     pub fn joined(&self) -> bool {
         self.shared.joined.load(Ordering::Acquire)
     }
+    /// Refuses all subsequent MOUNT `MNT` calls with `MNT3ERR_ACCES` (13).
+    pub fn lock_mount(&self) {
+        self.shared.mount_locked.store(true, Ordering::Release);
+    }
     /// Stops accepting, closes every connection, joins every thread, then
     /// releases the synthetic kernel's descriptors and references. The engine
     /// mount itself stays with the caller, who revokes it afterwards.
@@ -319,6 +339,14 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
             return;
         }
         let Ok(stream) = stream else { continue };
+        let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else {
+            drop(stream.shutdown(Shutdown::Both));
+            continue;
+        };
+        if !shared.peer_allowed(peer, local) {
+            drop(stream.shutdown(Shutdown::Both));
+            continue;
+        }
         drop(stream.set_nodelay(true));
         let Ok(control) = stream.try_clone() else {
             continue;
@@ -380,25 +408,36 @@ fn answer(shared: &Shared, record: &[u8], tickets: &mut Tickets) -> Option<Vec<u
     };
     let mut out = rpc::accepted(call.xid, Accept::Success);
     let result = match (call.program, call.version) {
-        (program::PROGRAM, program::VERSION) => program::call(
-            &shared.kernel,
-            Policy {
-                read_only: shared.config.read_only,
-            },
-            call.procedure,
-            &call.credentials,
-            &mut arguments,
-            &mut out,
-            tickets,
-            shared.verifier,
-        ),
-        (mount::PROGRAM, mount::VERSION) => mount::call(
-            &shared.kernel,
-            &shared.config.path,
-            call.procedure,
-            &mut arguments,
-            &mut out,
-        ),
+        (program::PROGRAM, program::VERSION) => {
+            if call.procedure != 0 && !authorized(&call.credentials, shared.config.uid) {
+                return Some(rpc::denied_auth(call.xid));
+            }
+            program::call(
+                &shared.kernel,
+                Policy {
+                    read_only: shared.config.read_only,
+                },
+                call.procedure,
+                &call.credentials,
+                &mut arguments,
+                &mut out,
+                tickets,
+                shared.verifier,
+            )
+        }
+        (mount::PROGRAM, mount::VERSION) => {
+            if call.procedure == 1 && !authorized(&call.credentials, shared.config.uid) {
+                return Some(rpc::denied_auth(call.xid));
+            }
+            mount::call(
+                &shared.kernel,
+                &shared.config.path,
+                shared.mount_locked.load(Ordering::Acquire),
+                call.procedure,
+                &mut arguments,
+                &mut out,
+            )
+        }
         (program::PROGRAM, _) => Err(Accept::ProgramMismatch { low: 3, high: 3 }),
         (mount::PROGRAM, _) => Err(Accept::ProgramMismatch { low: 3, high: 3 }),
         _ => Err(Accept::ProgramUnavailable),
@@ -411,4 +450,13 @@ fn answer(shared: &Shared, record: &[u8], tickets: &mut Tickets) -> Option<Vec<u
         .counters
         .charge(call.program, call.procedure, started);
     Some(reply)
+}
+
+/// Only `AUTH_UNIX` callers matching the export's configured UID or root (UID 0
+/// for kernel-originated requests) are authorized.
+fn authorized(credentials: &Credentials, allowed_uid: u32) -> bool {
+    credentials
+        .unix
+        .as_ref()
+        .is_some_and(|unix| unix.uid == allowed_uid || unix.uid == 0)
 }

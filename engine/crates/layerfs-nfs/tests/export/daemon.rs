@@ -48,6 +48,47 @@ fn recording(what: &str, log: &Path, busy: Option<&Path>) -> Helper {
         format!("{refuse}echo {what} {{port}} {{dir}} >> {}", log.display()),
     ])
 }
+/// A helper that appends `mount <port> <dir>` to `log` and performs a real
+/// `MOUNT MNT {path}` with `AUTH_UNIX` before `Attach` locks `MNT`, writing
+/// the returned root filehandle to `handle`.
+fn mounting(log: &Path, handle: &Path, uid: u32, gid: u32) -> Helper {
+    let script = format!(
+        concat!(
+            "import socket, struct, sys\n",
+            "port, path, out = int(sys.argv[1]), sys.argv[2].encode(), sys.argv[3]\n",
+            "cred = struct.pack('>II4sIII', 0, 4, b'test', {uid}, {gid}, 0)\n",
+            "pad = (-len(path)) & 3\n",
+            "body = struct.pack('>IIIIII', 1, 0, 2, 100005, 3, 1)\n",
+            "body += struct.pack('>II', 1, len(cred)) + cred + struct.pack('>II', 0, 0)\n",
+            "body += struct.pack('>I', len(path)) + path + (b'\\x00' * pad)\n",
+            "with socket.create_connection(('127.0.0.1', port), timeout=10) as s:\n",
+            "    s.sendall(struct.pack('>I', 0x80000000 | len(body)) + body)\n",
+            "    hdr = s.recv(4)\n",
+            "    n = struct.unpack('>I', hdr)[0] & 0x7fffffff\n",
+            "    buf = b''\n",
+            "    while len(buf) < n:\n",
+            "        chunk = s.recv(n - len(buf))\n",
+            "        if not chunk: raise RuntimeError('eof')\n",
+            "        buf += chunk\n",
+            "status, fh_len = struct.unpack('>II', buf[24:32])\n",
+            "if status != 0: raise RuntimeError(f'mnt status {{status}}')\n",
+            "open(out, 'wb').write(buf[32:32+fh_len])\n",
+        ),
+        uid = uid,
+        gid = gid,
+    );
+    Helper(vec![
+        "sh".into(),
+        "-c".into(),
+        format!(
+            "echo mount {{port}} {{dir}} >> {} && python3 -c \"$1\" \"{{port}}\" \"{{path}}\" \"{}\"",
+            log.display(),
+            handle.display()
+        ),
+        "sh".into(),
+        script,
+    ])
+}
 fn bind(service: &Service, tag: u8, branch: layerfs_history::BranchId) -> WorkspaceToken {
     let workspace = WorkspaceId::from_authority([tag; 32]).unwrap();
     match service
@@ -107,11 +148,13 @@ fn workspace_control_over_the_nfs_route() {
     let work = temp("work");
     let mounts = temp("mounts");
     let log = temp("helpers.log");
+    let handle_path = temp("root.fh");
     let busy = temp("busy");
     for path in [&source, &work, &mounts] {
         drop(fs::remove_dir_all(path));
     }
     drop(fs::remove_file(&log));
+    drop(fs::remove_file(&handle_path));
     fs::create_dir_all(source.join("src")).unwrap();
     fs::write(source.join("README.md"), b"base readme\n").unwrap();
     fs::write(source.join("src/lib.rs"), b"pub fn base() {}\n").unwrap();
@@ -119,7 +162,7 @@ fn workspace_control_over_the_nfs_route() {
     fs::create_dir_all(&mounts).unwrap();
     let rig = rig::Rig::new(&source, &work, Duration::from_secs(60));
     let mounter = Mounter {
-        mount: recording("mount", &log, None),
+        mount: mounting(&log, &handle_path, UID, GID),
         unmount: recording("unmount", &log, Some(&busy)),
         force: recording("force", &log, None),
         flush: Some(recording("flush", &log, None)),
@@ -160,9 +203,21 @@ fn workspace_control_over_the_nfs_route() {
     // A second Attach of the same Workspace is refused before effects.
     assert!(service.execute_control(&Request::Attach(token)).is_err());
 
-    // Writes through the export.
+    // Writes through the export using the root handle acquired during Attach.
     let mut nfs = connect(&ready);
-    let root = nfs.mnt("/");
+    let root = fs::read(&handle_path).unwrap();
+    // Subsequent MNT calls after Attach are refused with MNT3ERR_ACCES (13).
+    let mut mnt_args = layerfs_nfs::protocol::xdr::Writer::new();
+    mnt_args.opaque(b"/");
+    let (accept, rest) = nfs.call(client::MOUNT, 1, mnt_args.as_bytes());
+    assert_eq!(accept, 0);
+    assert_eq!(
+        layerfs_nfs::protocol::xdr::Reader::new(&rest)
+            .u32()
+            .unwrap(),
+        13,
+        "MNT3ERR_ACCES after Attach"
+    );
     let made = nfs.touch(&root, b"made.txt", 0o644).unwrap();
     nfs.write_all(&made.handle, 0, b"made over nfs\n", 8);
     let dir = nfs.mkdir(&root, b"newdir", 0o755).unwrap();
@@ -262,7 +317,7 @@ fn workspace_control_over_the_nfs_route() {
     let second = bind(&service, 32, rig.branch);
     let ready2 = attach(&service, second);
     let mut nfs = connect(&ready2);
-    let root = nfs.mnt("/");
+    let root = fs::read(&handle_path).unwrap();
     nfs.touch(&root, b"lost.txt", 0o644).unwrap();
     match service
         .execute_control(&Request::ForceUnmount {
@@ -299,6 +354,7 @@ fn workspace_control_over_the_nfs_route() {
         fs::remove_dir_all(path).unwrap();
     }
     fs::remove_file(&log).unwrap();
+    drop(fs::remove_file(&handle_path));
 }
 
 /// A daemon that ended without unmounting leaves the companions' scratch
