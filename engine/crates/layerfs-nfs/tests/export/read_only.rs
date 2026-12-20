@@ -657,8 +657,24 @@ fn cookies_refusals_and_stale_handles() {
     assert_eq!(readme_attr.mode, host);
     assert_eq!(host & 0o444, 0o444, "the fixture is readable by everyone");
     assert_eq!(client.access(&readme, 0x3f), Ok(0x01));
+    // Root (UID 0, kernel-originated requests) is still authorized.
+    let mut root_client = Client::connect(server.local_addr(), 0, 0);
+    assert_eq!(root_client.access(&readme, 0x3f), Ok(0x01), "root: r--");
+    drop(root_client);
+    // An unauthorized local AUTH_UNIX UID is denied with AUTH_TOOWEAK.
     let mut other = Client::connect(server.local_addr(), 1234, 1234);
-    assert_eq!(other.access(&readme, 0x3f), Ok(0x01), "other: r--");
+    let mut args = Writer::new();
+    args.opaque(&readme).u32(0x3f);
+    let denied = other
+        .call_unix_raw(client::NFS, 4, args.as_bytes())
+        .unwrap()
+        .unwrap();
+    let mut reader = layerfs_nfs::protocol::xdr::Reader::new(&denied);
+    let _xid = reader.u32().unwrap();
+    assert_eq!(reader.u32().unwrap(), 1, "REPLY");
+    assert_eq!(reader.u32().unwrap(), 1, "MSG_DENIED");
+    assert_eq!(reader.u32().unwrap(), 1, "AUTH_ERROR");
+    assert_eq!(reader.u32().unwrap(), 5, "AUTH_TOOWEAK");
     let (run, _) = client.lookup(&root, b"run.sh").unwrap();
     assert_eq!(client.access(&run, 0x3f), Ok(0x01 | 0x20));
     // Reads beyond the end, and windows that are not page aligned.

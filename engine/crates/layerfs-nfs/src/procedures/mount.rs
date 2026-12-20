@@ -12,12 +12,14 @@ pub const VERSION: u32 = 3;
 const MNTPATHLEN: usize = 1024;
 const MNT3_OK: u32 = 0;
 const MNT3ERR_NOENT: u32 = 2;
+const MNT3ERR_ACCES: u32 = 13;
 const AUTH_UNIX: u32 = 1;
 
 /// Decodes and answers one MOUNT call for the export named `path`.
 pub fn call(
     kernel: &Kernel,
     path: &str,
+    locked: bool,
     procedure: u32,
     arguments: &mut Reader<'_>,
     out: &mut Writer,
@@ -28,7 +30,9 @@ pub fn call(
             let asked = arguments
                 .opaque(MNTPATHLEN)
                 .map_err(|_| Accept::GarbageArguments)?;
-            if exported(asked, path) {
+            if locked {
+                out.u32(MNT3ERR_ACCES);
+            } else if exported(asked, path) {
                 out.u32(MNT3_OK);
                 out.opaque(&kernel.encode(kernel.root()));
                 out.u32(1).u32(AUTH_UNIX);
@@ -48,7 +52,7 @@ pub fn call(
             Ok(())
         }
         5 => {
-            out.bool(true).opaque(path.as_bytes()).bool(false);
+            // Do not advertise the per-export mount path token.
             out.bool(false);
             Ok(())
         }

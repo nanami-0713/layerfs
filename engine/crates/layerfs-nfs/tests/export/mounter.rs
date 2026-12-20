@@ -52,9 +52,37 @@ fn default_flush_commits_with_the_export_volume_and_refuses_without_it() {
     fs::create_dir_all(&mounts).unwrap();
 
     let rig = rig::Rig::new(&source, &work, Duration::from_secs(60));
+    let handle = base.join("root.fh");
+    let mnt_script = "import socket, struct, sys\n\
+         port, path, out = int(sys.argv[1]), sys.argv[2].encode(), sys.argv[3]\n\
+         cred = struct.pack('>II4sIII', 0, 4, b'test', 501, 20, 0)\n\
+         pad = (-len(path)) & 3\n\
+         body = struct.pack('>IIIIII', 1, 0, 2, 100005, 3, 1)\n\
+         body += struct.pack('>II', 1, len(cred)) + cred + struct.pack('>II', 0, 0)\n\
+         body += struct.pack('>I', len(path)) + path + (b'\\x00' * pad)\n\
+         with socket.create_connection(('127.0.0.1', port), timeout=10) as s:\n\
+             s.sendall(struct.pack('>I', 0x80000000 | len(body)) + body)\n\
+             hdr = s.recv(4)\n\
+             n = struct.unpack('>I', hdr)[0] & 0x7fffffff\n\
+             buf = b''\n\
+             while len(buf) < n:\n\
+                 chunk = s.recv(n - len(buf))\n\
+                 if not chunk: raise RuntimeError('eof')\n\
+                 buf += chunk\n\
+         status, fh_len = struct.unpack('>II', buf[24:32])\n\
+         if status != 0: raise RuntimeError(f'mnt status {status}')\n\
+         open(out, 'wb').write(buf[32:32+fh_len])\n";
+    let mount_helper = Helper(vec![
+        "python3".into(),
+        "-c".into(),
+        mnt_script.into(),
+        "{port}".into(),
+        "{path}".into(),
+        handle.display().to_string(),
+    ]);
     let noop = Helper(vec!["sh".into(), "-c".into(), "true".into()]);
     let mounter = Mounter {
-        mount: noop.clone(),
+        mount: mount_helper,
         unmount: noop.clone(),
         force: noop,
         flush: None,
@@ -88,7 +116,7 @@ fn default_flush_commits_with_the_export_volume_and_refuses_without_it() {
     };
     let port = u16::try_from(ready.receipt.mount_id).unwrap();
     let mut nfs = Client::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), 501, 20);
-    let root = nfs.mnt("/");
+    let root = fs::read(&handle).unwrap();
 
     // 1. Live export directory: the default flush is the volume's own
     // `sync_volume_np`, which succeeds; the Commit runs.

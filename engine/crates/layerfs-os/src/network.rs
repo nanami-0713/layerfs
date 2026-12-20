@@ -1,8 +1,89 @@
 //! Bounded system-name resolution without a detached resolver thread.
 use std::io::{self, Read};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// Returns the owning local UID of the client TCP socket connected from `peer`
+/// to `local`, or `Ok(None)` when no matching active socket is present.
+///
+/// On Linux this reads `/proc/net/tcp` (or `/proc/net/tcp6` for IPv6); on macOS
+/// it queries `net.inet.tcp.pcblist_n` via `sysctlbyname`.
+pub fn tcp_peer_uid(peer: SocketAddr, local: SocketAddr) -> io::Result<Option<u32>> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_tcp_peer_uid(peer, local)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::process::darwin::tcp_peer_uid(peer, local)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (peer, local);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "TCP peer UID lookup is unavailable on this platform",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tcp_peer_uid(peer: SocketAddr, local: SocketAddr) -> io::Result<Option<u32>> {
+    let (path, want_local, want_remote) = match (peer, local) {
+        (SocketAddr::V4(peer), SocketAddr::V4(local)) => (
+            "/proc/net/tcp",
+            format_proc_v4(*peer.ip(), peer.port()),
+            format_proc_v4(*local.ip(), local.port()),
+        ),
+        (SocketAddr::V6(peer), SocketAddr::V6(local)) => (
+            "/proc/net/tcp6",
+            format_proc_v6(*peer.ip(), peer.port()),
+            format_proc_v6(*local.ip(), local.port()),
+        ),
+        _ => return Ok(None),
+    };
+    let table = std::fs::read_to_string(path)?;
+    for line in table.lines().skip(1) {
+        let mut columns = line.split_whitespace();
+        let Some(_slot) = columns.next() else {
+            continue;
+        };
+        let (Some(local_addr), Some(remote_addr), Some(state)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            continue;
+        };
+        // Skip LISTEN (0A) and TIME_WAIT (06); match the peer's active socket.
+        if state == "0A" || state == "06" {
+            continue;
+        }
+        if local_addr != want_local || remote_addr != want_remote {
+            continue;
+        }
+        // Columns 4..=6 are queues, timers, retransmits; column 7 is UID.
+        let uid = columns.nth(3).and_then(|field| field.parse::<u32>().ok());
+        if uid.is_some() {
+            return Ok(uid);
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn format_proc_v4(ip: Ipv4Addr, port: u16) -> String {
+    format!("{:08X}:{:04X}", u32::from_ne_bytes(ip.octets()), port)
+}
+
+#[cfg(target_os = "linux")]
+fn format_proc_v6(ip: Ipv6Addr, port: u16) -> String {
+    let octets = ip.octets();
+    let w0 = u32::from_ne_bytes([octets[0], octets[1], octets[2], octets[3]]);
+    let w1 = u32::from_ne_bytes([octets[4], octets[5], octets[6], octets[7]]);
+    let w2 = u32::from_ne_bytes([octets[8], octets[9], octets[10], octets[11]]);
+    let w3 = u32::from_ne_bytes([octets[12], octets[13], octets[14], octets[15]]);
+    format!("{w0:08X}{w1:08X}{w2:08X}{w3:08X}:{port:04X}")
+}
 
 /// Resolves one address through the host's system resolver before `deadline`.
 /// Numeric IPs need no helper. On macOS/Linux, a bounded system resolver child

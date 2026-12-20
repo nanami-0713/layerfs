@@ -6,7 +6,14 @@
 //! the Sandbox driver (layerfs-project#112 split them from this file).
 use super::Stat;
 use nix::libc;
-use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::Path, sync::OnceLock};
+use std::{
+    ffi::CString,
+    io,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    sync::OnceLock,
+};
 
 /// Wait for volume writeback completion (`SYNC_VOLUME_WAIT = 0x02` in macOS
 /// SDK `<unistd.h>`; checked against `<sys/mount.h>`, where `MNT_WAIT = 1` is
@@ -184,4 +191,115 @@ pub fn sync_volume_wait(path: &Path) -> io::Result<()> {
         1.. => Err(io::Error::from_raw_os_error(rc)),
         _ => Err(io::Error::last_os_error()),
     }
+}
+
+/// Owning local UID of the client TCP socket connected from `peer` to `local`
+/// via `sysctlbyname("net.inet.tcp.pcblist_n")`.
+#[allow(unsafe_code)]
+pub(crate) fn tcp_peer_uid(peer: SocketAddr, local: SocketAddr) -> io::Result<Option<u32>> {
+    const XSO_SOCKET: u32 = 0x001;
+    const XSO_INPCB: u32 = 0x010;
+    const INP_IPV4: u8 = 0x1;
+    const INP_IPV6: u8 = 0x2;
+
+    let name = CString::new("net.inet.tcp.pcblist_n").map_err(|_| invalid("sysctl name"))?;
+    let mut size: libc::size_t = 0;
+    // SAFETY: `name` is NUL-terminated; passing a null buffer queries the
+    // required byte length without writing memory.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u8; size.saturating_add(4096)];
+    let mut written: libc::size_t = buffer.len();
+    // SAFETY: `name` is NUL-terminated and `buffer` holds `written` writable
+    // bytes; no new value is set.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut written,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let bytes = &buffer[..written.min(buffer.len())];
+    if bytes.len() < 24 {
+        return Ok(None);
+    }
+    let header_len =
+        u32::from_ne_bytes(bytes[0..4].try_into().map_err(|_| invalid("xinpgen"))?) as usize;
+    let mut offset = header_len;
+    let mut current_uid: Option<u32> = None;
+    while offset + 8 <= bytes.len() {
+        let len = u32::from_ne_bytes(
+            bytes[offset..offset + 4]
+                .try_into()
+                .map_err(|_| invalid("xgen_n len"))?,
+        ) as usize;
+        let kind = u32::from_ne_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .map_err(|_| invalid("xgen_n kind"))?,
+        );
+        // Trailing xinpgen (24 bytes) ends the table.
+        if len <= 24 || offset + len > bytes.len() {
+            break;
+        }
+        let record = &bytes[offset..offset + len];
+        if kind == XSO_SOCKET && record.len() >= 64 {
+            let uid = u32::from_ne_bytes(
+                record[60..64]
+                    .try_into()
+                    .map_err(|_| invalid("xsocket_n uid"))?,
+            );
+            current_uid = Some(uid);
+        } else if kind == XSO_INPCB && record.len() >= 80 {
+            let fport = u16::from_be_bytes([record[16], record[17]]);
+            let lport = u16::from_be_bytes([record[18], record[19]]);
+            let vflag = record[44];
+            if lport == peer.port() && fport == local.port() {
+                match (peer, local) {
+                    (SocketAddr::V4(peer_v4), SocketAddr::V4(local_v4))
+                        if (vflag & INP_IPV4) != 0 =>
+                    {
+                        let faddr = Ipv4Addr::new(record[60], record[61], record[62], record[63]);
+                        let laddr = Ipv4Addr::new(record[76], record[77], record[78], record[79]);
+                        if laddr == *peer_v4.ip() && faddr == *local_v4.ip() {
+                            return Ok(current_uid);
+                        }
+                    }
+                    (SocketAddr::V6(peer_v6), SocketAddr::V6(local_v6))
+                        if (vflag & INP_IPV6) != 0 =>
+                    {
+                        let faddr = Ipv6Addr::from(
+                            <[u8; 16]>::try_from(&record[48..64])
+                                .map_err(|_| invalid("xinpcb_n faddr6"))?,
+                        );
+                        let laddr = Ipv6Addr::from(
+                            <[u8; 16]>::try_from(&record[64..80])
+                                .map_err(|_| invalid("xinpcb_n laddr6"))?,
+                        );
+                        if laddr == *peer_v6.ip() && faddr == *local_v6.ip() {
+                            return Ok(current_uid);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        offset += len;
+    }
+    Ok(None)
 }

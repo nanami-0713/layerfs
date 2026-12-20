@@ -15,7 +15,7 @@ pub const REAP_WAIT: Duration = Duration::from_secs(5);
 const PAUSE: Duration = Duration::from_millis(5);
 const OUTPUT: usize = 2048;
 
-/// One helper command; `{port}` and `{dir}` in its words are replaced.
+/// One helper command; `{port}`, `{dir}` and `{path}` in its words are replaced.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Helper(pub Vec<String>);
 impl Helper {
@@ -34,10 +34,11 @@ impl Helper {
                 || (word.starts_with('-') && !word.starts_with("--") && word.contains('l'))
         })
     }
-    fn command(&self, port: u16, directory: &str) -> Option<Command> {
+    fn command(&self, port: u16, directory: &str, export_path: &str) -> Option<Command> {
         let mut words = self.0.iter().map(|word| {
             word.replace("{port}", &port.to_string())
                 .replace("{dir}", directory)
+                .replace("{path}", export_path)
         });
         let mut command = Command::new(words.next()?);
         command.args(words);
@@ -103,9 +104,15 @@ impl Helpers {
     pub fn reaped(&self) -> Vec<(u32, String)> {
         self.retained.exits()
     }
-    pub fn run(self: &Arc<Self>, helper: &Helper, port: u16, directory: &str) -> Ran {
+    pub fn run(
+        self: &Arc<Self>,
+        helper: &Helper,
+        port: u16,
+        directory: &str,
+        export_path: &str,
+    ) -> Ran {
         self.reap();
-        let Some(mut command) = helper.command(port, directory) else {
+        let Some(mut command) = helper.command(port, directory, export_path) else {
             return Ran::Failed("empty helper command".into());
         };
         let mut child = match command

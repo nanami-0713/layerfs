@@ -689,3 +689,196 @@ fn a_whole_transfer_window_write_and_read_travel_in_one_call() {
     assert_eq!(outstanding, 0);
     fs::remove_dir_all(base).unwrap();
 }
+
+fn assert_auth_tooweak(reply: &[u8], context: &str) {
+    let mut reader = Reader::new(reply);
+    let _xid = reader.u32().unwrap();
+    assert_eq!(reader.u32().unwrap(), 1, "{context}: REPLY");
+    assert_eq!(reader.u32().unwrap(), 1, "{context}: MSG_DENIED");
+    assert_eq!(reader.u32().unwrap(), 1, "{context}: AUTH_ERROR");
+    assert_eq!(reader.u32().unwrap(), 5, "{context}: AUTH_TOOWEAK");
+}
+
+#[test]
+fn auth_none_and_unauthorized_uid_are_rejected_while_null_and_owner_succeed() {
+    let base = temp("auth-enforce");
+    let tree = base.join("tree");
+    source(&tree);
+    let rig = rig::Rig::new(&tree, &base.join("rig"), Duration::from_secs(30));
+    let server = rig.export(TcpListener::bind("127.0.0.1:0").unwrap(), UID, GID, false);
+
+    // Legitimate owner acquires handles for READ/WRITE/LOOKUP/CREATE tests.
+    let mut owner = Client::connect(server.local_addr(), UID, GID);
+    let root = owner.mnt("/");
+    let (readme, _) = owner.lookup(&root, b"README.md").unwrap();
+
+    // NULL (procedure 0) on both MOUNT and NFS still succeeds with AUTH_NONE.
+    let mut unauth = Client::connect(server.local_addr(), 1234, 1234);
+    for (prog, label) in [(client::MOUNT, "MNT_NULL"), (client::NFS, "NFS_NULL")] {
+        let reply = unauth.call_raw(0, b"", prog, 0, b"").unwrap().unwrap();
+        let mut reader = Reader::new(&reply);
+        let _xid = reader.u32().unwrap();
+        assert_eq!(reader.u32().unwrap(), 1, "{label}: REPLY");
+        assert_eq!(reader.u32().unwrap(), 0, "{label}: MSG_ACCEPTED");
+        let _verf_flavor = reader.u32().unwrap();
+        let _verf_body = reader.opaque(400).unwrap();
+        assert_eq!(reader.u32().unwrap(), 0, "{label}: SUCCESS");
+    }
+
+    // Prepare arguments for MNT, LOOKUP, READ, CREATE, WRITE.
+    let mut mnt_args = Writer::new();
+    mnt_args.opaque(b"/");
+    let mut lookup_args = Writer::new();
+    lookup_args.opaque(&root).opaque(b"README.md");
+    let mut read_args = Writer::new();
+    read_args.opaque(&readme).u64(0).u32(64);
+    let mut create_args = Writer::new();
+    create_args.opaque(&root).opaque(b"unauth.txt").u32(0);
+    client::sattr(&mut create_args, client::Set::default());
+    let mut write_args = Writer::new();
+    write_args
+        .opaque(&readme)
+        .u64(0)
+        .u32(4)
+        .u32(FILE_SYNC)
+        .opaque(b"evil");
+
+    let cases: &[(u32, u32, &[u8], &str)] = &[
+        (client::MOUNT, 1, mnt_args.as_bytes(), "MNT"),
+        (client::NFS, 3, lookup_args.as_bytes(), "LOOKUP"),
+        (client::NFS, 6, read_args.as_bytes(), "READ"),
+        (client::NFS, 8, create_args.as_bytes(), "CREATE"),
+        (client::NFS, 7, write_args.as_bytes(), "WRITE"),
+    ];
+
+    // AUTH_NONE is rejected with AUTH_TOOWEAK on MNT and all non-NULL NFS calls.
+    for &(prog, proc_num, args, label) in cases {
+        let reply = unauth
+            .call_raw(0, b"", prog, proc_num, args)
+            .unwrap()
+            .unwrap();
+        assert_auth_tooweak(&reply, &format!("AUTH_NONE {label}"));
+    }
+
+    // AUTH_UNIX with an unauthorized UID (1234 != UID and != 0) is also rejected.
+    for &(prog, proc_num, args, label) in cases {
+        let reply = unauth.call_unix_raw(prog, proc_num, args).unwrap().unwrap();
+        assert_auth_tooweak(&reply, &format!("AUTH_UNIX uid=1234 {label}"));
+    }
+
+    // Verify no unauthorized file was created or modified.
+    assert_eq!(
+        owner.lookup(&root, b"unauth.txt").map(|_| ()),
+        Err(client::NOENT)
+    );
+    assert_eq!(owner.read_all(&readme, 4096), b"# fixture\n");
+
+    // Root (UID 0, kernel-originated requests) is authorized.
+    let mut root_client = Client::connect(server.local_addr(), 0, 0);
+    let root_from_zero = root_client.mnt("/");
+    assert_eq!(root_from_zero, root);
+    assert_eq!(root_client.read_all(&readme, 4096), b"# fixture\n");
+
+    drop(unauth);
+    drop(root_client);
+    drop(owner);
+    let released = server.stop();
+    let (_, outstanding) = rig.stop(released);
+    assert_eq!(outstanding, 0);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn export_hides_mount_path_and_lock_mount_refuses_subsequent_mnt() {
+    let base = temp("mount-lock");
+    let tree = base.join("tree");
+    source(&tree);
+    let rig = rig::Rig::new(&tree, &base.join("rig"), Duration::from_secs(30));
+    let secret_path = "/layerfs-secret-export-token";
+    let server = layerfs_nfs::Server::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Arc::new(layerfs_daemon::Mounted(rig.bound.clone())),
+        rig.mount,
+        layerfs_nfs::ExportConfig {
+            path: secret_path.into(),
+            ..layerfs_nfs::ExportConfig::writable(UID, GID)
+        },
+    )
+    .unwrap();
+
+    let mut c = Client::connect(server.local_addr(), UID, GID);
+
+    // EXPORT (procedure 5) returns an empty export list (false) and never leaks the path.
+    let (accept, rest) = c.call(client::MOUNT, 5, b"");
+    assert_eq!(accept, 0);
+    assert_eq!(rest, [0, 0, 0, 0], "EXPORT returns empty list");
+    assert!(
+        !rest
+            .windows(secret_path.len())
+            .any(|w| w == secret_path.as_bytes()),
+        "EXPORT must not leak secret mount path"
+    );
+
+    // MNT with wrong path "/" fails with MNT3ERR_NOENT (2).
+    let mut wrong = Writer::new();
+    wrong.opaque(b"/");
+    let (accept, rest) = c.call(client::MOUNT, 1, wrong.as_bytes());
+    assert_eq!(accept, 0);
+    assert_eq!(Reader::new(&rest).u32().unwrap(), 2, "MNT3ERR_NOENT");
+
+    // MNT with the secret token succeeds before lock_mount().
+    let root = c.mnt(secret_path);
+
+    // After lock_mount(), MNT returns MNT3ERR_ACCES (13) even with the secret path.
+    server.lock_mount();
+    let mut right = Writer::new();
+    right.opaque(secret_path.as_bytes());
+    let (accept, rest) = c.call(client::MOUNT, 1, right.as_bytes());
+    assert_eq!(accept, 0);
+    assert_eq!(Reader::new(&rest).u32().unwrap(), 13, "MNT3ERR_ACCES");
+
+    // Existing mounted root handle keeps working across a TCP reconnect.
+    drop(c);
+    let mut reconnected = Client::connect(server.local_addr(), UID, GID);
+    let (readme, _) = reconnected.lookup(&root, b"README.md").unwrap();
+    assert_eq!(reconnected.read_all(&readme, 4096), b"# fixture\n");
+
+    drop(reconnected);
+    let released = server.stop();
+    let (_, outstanding) = rig.stop(released);
+    assert_eq!(outstanding, 0);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn peer_check_rejects_unauthorized_connections_and_shutdown_still_wakes() {
+    let base = temp("peer-check");
+    let tree = base.join("tree");
+    source(&tree);
+    let rig = rig::Rig::new(&tree, &base.join("rig"), Duration::from_secs(30));
+    let server = layerfs_nfs::Server::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Arc::new(layerfs_daemon::Mounted(rig.bound.clone())),
+        rig.mount,
+        layerfs_nfs::ExportConfig {
+            peer_check: Some(layerfs_nfs::PeerCheck::new(|_, _| false)),
+            ..layerfs_nfs::ExportConfig::writable(UID, GID)
+        },
+    )
+    .unwrap();
+
+    // A rejected peer gets closed immediately without an RPC reply.
+    let mut c = Client::connect(server.local_addr(), UID, GID);
+    let result = c.call_unix_raw(client::MOUNT, 0, b"");
+    assert!(
+        matches!(result, Ok(None) | Err(_)),
+        "rejected peer must not receive an RPC reply: {result:?}"
+    );
+    drop(c);
+
+    // Shutdown still wakes accept_loop cleanly even when peer_check rejects all peers.
+    let released = server.stop();
+    let (_, outstanding) = rig.stop(released);
+    assert_eq!(outstanding, 0);
+    fs::remove_dir_all(base).unwrap();
+}

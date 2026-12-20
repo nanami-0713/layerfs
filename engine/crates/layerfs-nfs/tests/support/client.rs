@@ -156,6 +156,48 @@ impl Client {
         let rest = record[record.len() - reader.remaining()..].to_vec();
         (status, rest)
     }
+    /// Sends one RPC call with explicit credential flavor/body and returns the
+    /// raw reply record bytes (for testing MSG_DENIED / AUTH_TOOWEAK and MOUNT
+    /// status codes).
+    pub fn call_raw(
+        &mut self,
+        flavor: u32,
+        credential: &[u8],
+        program: u32,
+        procedure: u32,
+        arguments: &[u8],
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        self.xid += 1;
+        self.calls += 1;
+        let mut call = Writer::new();
+        call.u32(self.xid)
+            .u32(0)
+            .u32(2)
+            .u32(program)
+            .u32(3)
+            .u32(procedure);
+        call.u32(flavor).opaque(credential).u32(0).u32(0);
+        call.fixed(arguments);
+        write_record(&mut self.stream, call.as_bytes())?;
+        self.records.read(&mut self.stream)
+    }
+    /// Sends one RPC call with the client's AUTH_UNIX credentials and returns
+    /// the raw reply record bytes.
+    pub fn call_unix_raw(
+        &mut self,
+        program: u32,
+        procedure: u32,
+        arguments: &[u8],
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        let mut credential = Writer::new();
+        credential
+            .u32(0)
+            .opaque(b"test")
+            .u32(self.uid)
+            .u32(self.gid)
+            .u32(0);
+        self.call_raw(1, credential.as_bytes(), program, procedure, arguments)
+    }
     /// One NFS procedure that the RPC layer accepted: its nfsstat3 and results.
     pub fn nfs(&mut self, procedure: u32, arguments: &Writer) -> (u32, Vec<u8>) {
         let (accept, rest) = self.call(NFS, procedure, arguments.as_bytes());

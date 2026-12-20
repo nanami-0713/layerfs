@@ -34,8 +34,9 @@ The daemon starts it and has the host's own NFS client mount it.
 
 | Item | Meaning | Source |
 | --- | --- | --- |
-| `Server::start` | Starts the accept thread; one connection serves one call at a time, in arrival order | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
-| `ExportConfig` | `path` (normally `/`), `uid`/`gid` shown on every inode, `read_only`, `refuse_apple_double`, `lookups_held`, `companion_spill_dir`, `companion_resident_bytes`, `companions_held`; `writable(uid, gid)` is the default | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
+| `Server::start` | Starts the accept thread; verifies peer socket ownership before spawning a connection thread; one connection serves one call at a time, in arrival order | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs), [`peer.rs`](../../../../engine/crates/layerfs-nfs/src/peer.rs) |
+| `ExportConfig` | `path` (random per-export token in the daemon, `/` default), `uid`/`gid` shown on every inode, `read_only`, `refuse_apple_double`, `lookups_held`, `companion_spill_dir`, `companion_resident_bytes`, `companions_held`, `peer_check`; `writable(uid, gid)` is the default | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
+| `Server::lock_mount` | Refuses all subsequent `MOUNT` `MNT` calls with `MNT3ERR_ACCES` (13) while keeping already-mounted handles usable across TCP reconnects | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs), [`mount.rs`](../../../../engine/crates/layerfs-nfs/src/procedures/mount.rs) |
 | `Server::stop` | Stop accepting, shut down and join every connection, then `Kernel::release`: descriptors first, then lookup references. The engine mount stays with the caller | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
 | `Kernel` | What a FUSE kernel would hold for a stateless client: one lookup reference per handed-out serial, implicit file and directory descriptors with the facts last published through them, a parent index for `..` | [`references.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/references.rs) |
 | Verifier | One WRITE/COMMIT verifier per export, from the clock and process id under a random key | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
@@ -58,6 +59,7 @@ read-only export answers each changing procedure `NFS3ERR_ROFS`
 | Not a call, or undecodable header | No reply | [`rpc.rs`](../../../../engine/crates/layerfs-nfs/src/protocol/rpc.rs) |
 | `rpcvers != 2` | `MSG_DENIED` / `RPC_MISMATCH` 2..2 | [`rpc.rs`](../../../../engine/crates/layerfs-nfs/src/protocol/rpc.rs) |
 | Flavor not `AUTH_NONE`/`AUTH_UNIX`, bad body, or more than 16 groups | `MSG_DENIED` / `AUTH_ERROR` `AUTH_TOOWEAK` | [`rpc.rs`](../../../../engine/crates/layerfs-nfs/src/protocol/rpc.rs) |
+| `AUTH_NONE` or unauthorized `AUTH_UNIX` UID (not `config.uid` and not `0`) on `MNT` or any non-`NULL` NFSv3 procedure | `MSG_DENIED` / `AUTH_ERROR` `AUTH_TOOWEAK` (`NULL` procedure 0 remains allowed without credentials) | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
 | Unknown program; wrong version | `PROG_UNAVAIL`; `PROG_MISMATCH` 3..3 | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
 | Unknown procedure; bad arguments | `PROC_UNAVAIL`; `GARBAGE_ARGS` | [`program.rs`](../../../../engine/crates/layerfs-nfs/src/procedures/program.rs) |
 | Record over `RECORD_LIMIT` (2 MiB) | Read error; the connection ends | [`rpc.rs`](../../../../engine/crates/layerfs-nfs/src/protocol/rpc.rs) |
@@ -392,9 +394,10 @@ or container, where the environment is passed differently.
 ## Mount (`mount.rs`, daemon `export.rs`)
 
 ```text
- Attach:       bind 127.0.0.1:0 -> Server::start -> port P
-               helper mount_nfs -o vers=3,tcp,port=P,mountport=P,... <dir>
-               client MOUNT MNT "/" -> root handle, AUTH_UNIX
+ Attach:       bind 127.0.0.1:0 -> Server::start (random path token + peer check) -> port P
+               helper mount_nfs -o vers=3,tcp,port=P,mountport=P,... 127.0.0.1:<token> <dir>
+               client MOUNT MNT <token> (AUTH_UNIX) -> root handle, AUTH_UNIX
+               Server::lock_mount() -> subsequent MNT calls return MNT3ERR_ACCES (EXPORT is empty)
                read host mount table once -> tracked: is <dir> listed?
  Commit:       flush helper (else the export volume's own flush: sync_volume_np
                on macOS, sync(2) elsewhere), close_files, Commit

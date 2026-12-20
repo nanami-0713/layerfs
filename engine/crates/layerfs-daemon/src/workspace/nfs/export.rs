@@ -37,7 +37,7 @@ use super::{
     },
     helper::{listed, mounted_under, Helpers, Ran},
 };
-use layerfs_nfs::{ExportConfig, Released, Server};
+use layerfs_nfs::{Released, Server};
 use layerfs_overlay::{CleanupState, KernelMount};
 use layerfs_protocol::daemon::{
     AbortDisposition, Activity, ControlCode, DetachDisposition, ForceUnmounted, ForcedCleanup,
@@ -123,7 +123,13 @@ impl Mounter {
                 "vers=3,tcp,port={{port}},mountport={{port}},locallocks,nfc,noatime,actimeo=60,rsize={WINDOW},wsize={WINDOW},soft,intr,dumbtimer,timeo=300,retrans=6,mutejukebox,nobrowse"
             );
             Self {
-                mount: helper(&["/sbin/mount_nfs", "-o", &options, "127.0.0.1:/", "{dir}"]),
+                mount: helper(&[
+                    "/sbin/mount_nfs",
+                    "-o",
+                    &options,
+                    "127.0.0.1:{path}",
+                    "{dir}",
+                ]),
                 unmount: helper(&["/sbin/umount", "{dir}"]),
                 force: helper(&["/sbin/umount", "-f", "{dir}"]),
                 flush: None,
@@ -136,7 +142,7 @@ impl Mounter {
                     "nfs",
                     "-o",
                     "vers=3,proto=tcp,port={port},mountport={port},mountproto=tcp,nolock,actimeo=60",
-                    "127.0.0.1:/",
+                    "127.0.0.1:{path}",
                     "{dir}",
                 ]),
                 unmount: helper(&["umount", "{dir}"]),
@@ -463,22 +469,20 @@ impl Service {
                 return Err(unknown(failure));
             }
         };
-        let export = ExportConfig {
-            refuse_apple_double: config.refuse_apple_double,
-            lookups_held: config.lookups_held,
-            companion_spill_dir: Some(serving.companion_spill_dir(token)),
-            ..ExportConfig::writable(config.command_uid, config.command_gid)
-        };
-        let started = TcpListener::bind((config.listen, 0)).and_then(|listener| {
-            Server::start(
-                listener,
-                Arc::new(crate::Mounted(workspace.clone())),
-                mount,
-                export,
-            )
-        });
-        let server = match started {
-            Ok(server) => server,
+        let started = super::access::export_config(config, serving.companion_spill_dir(token))
+            .and_then(|(export_path, export)| {
+                TcpListener::bind((config.listen, 0)).and_then(|listener| {
+                    Server::start(
+                        listener,
+                        Arc::new(crate::Mounted(workspace.clone())),
+                        mount,
+                        export,
+                    )
+                    .map(|server| (export_path, server))
+                })
+            });
+        let (export_path, server) = match started {
+            Ok(started) => started,
             Err(error) => {
                 remove(&directory);
                 return Err(self.unwind_export(
@@ -490,8 +494,11 @@ impl Service {
             }
         };
         let port = server.local_addr().port();
-        match serving.helpers.run(&config.mounter.mount, port, &text) {
-            Ran::Done => {}
+        match serving
+            .helpers
+            .run(&config.mounter.mount, port, &text, &export_path)
+        {
+            Ran::Done => server.lock_mount(),
             Ran::Interrupted(detail, _) => {
                 // The mount helper may have reached the kernel before its
                 // deadline. Keep the export alive and do not revoke/delete
@@ -583,7 +590,7 @@ impl Service {
             Some(helper) => {
                 match serving
                     .helpers
-                    .run(helper, server.local_addr().port(), &directory)
+                    .run(helper, server.local_addr().port(), &directory, "/")
                 {
                     Ran::Done => {}
                     Ran::Busy(detail)
@@ -675,7 +682,7 @@ impl Service {
                     .as_ref()
                     .unwrap()
                     .helpers
-                    .run(h, port, &exported.ready.directory)
+                    .run(h, port, &exported.ready.directory, "/")
             }
             None => Ran::Failed("export serving not assembled".into()),
         };
