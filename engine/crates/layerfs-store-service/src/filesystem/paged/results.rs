@@ -1,6 +1,7 @@
 //! Opt-in matching-result pages, with explicit replay, payload and reply admission.
 use super::{
     super::{
+        cache::{self, Cached},
         facts,
         root::{self, Snap},
         text::search,
@@ -248,7 +249,7 @@ pub fn list(
 
 pub fn glob(
     store: &Arc<Store>,
-    reader: &StorePorts,
+    cached: &Cached,
     snap: &Snap,
     pattern: &str,
     path: &str,
@@ -256,11 +257,11 @@ pub fn glob(
     page: ResultPage,
 ) -> args::Answer {
     let key = key(snap, "glob", path, pattern, page);
-    let cached = boundaries::find(store, &key);
-    if exhausted(&cached) {
+    let kept = boundaries::find(store, &key);
+    if exhausted(&kept) {
         return complete(store, key, snap, path, page, Output::empty(0));
     }
-    let boundary = cached.as_ref().and_then(|v| v.as_ref());
+    let boundary = kept.as_ref().and_then(|v| v.as_ref());
     let narrowed =
         walk::leading(pattern).map(|folders| format!("/{}", folders.trim_end_matches('/')));
     let resume_path = narrowed
@@ -268,12 +269,15 @@ pub fn glob(
         .filter(|deeper| deeper.len() > path.len())
         .unwrap_or(path);
     let mut walker = if let Some(b) = boundary {
-        walk::Walker::after(reader, snap, resume_path, Some(&b.path))?
+        walk::Walker::after_cached(cached, snap, resume_path, Some(&b.path))?
     } else {
-        walk::Walker::within(reader, snap, path, walk::leading(pattern))?
+        walk::Walker::within_cached(cached, snap, path, walk::leading(pattern))?
     };
+    if cached.wide() {
+        walker.set_wide();
+    }
     let rule = Rule::glob(pattern);
-    let skip = if cached.is_some() { 0 } else { page.skip };
+    let skip = if kept.is_some() { 0 } else { page.skip };
     let (mut work, mut seen, mut items, mut more, mut last) =
         (Work::default(), 0u64, Vec::new(), false, None);
     while let Some((file, entry)) = walker.next()? {
@@ -319,7 +323,7 @@ pub fn glob(
 
 pub fn grep(
     store: &Arc<Store>,
-    reader: &StorePorts,
+    cached: &Cached,
     snap: &Snap,
     pattern: &str,
     path: &str,
@@ -327,21 +331,25 @@ pub fn grep(
     page: ResultPage,
 ) -> args::Answer {
     let key = key(snap, "grep", path, pattern, page);
-    let cached = boundaries::find(store, &key);
-    if exhausted(&cached) {
-        let skipped = cached
+    let kept = boundaries::find(store, &key);
+    if exhausted(&kept) {
+        let skipped = kept
             .as_ref()
             .and_then(|v| v.as_ref())
             .map_or(0, |b| b.skipped);
         return complete(store, key, snap, path, page, Output::empty(skipped));
     }
-    let boundary = cached.as_ref().and_then(|v| v.as_ref());
-    let mut walker = walk::Walker::after(reader, snap, path, boundary.map(|b| b.path.as_str()))?;
+    let boundary = kept.as_ref().and_then(|v| v.as_ref());
+    let mut walker =
+        walk::Walker::after_cached(cached, snap, path, boundary.map(|b| b.path.as_str()))?;
+    if cached.wide() {
+        walker.set_wide();
+    }
     let mut resume = boundary
-        .map(|b| root::entry(reader, &snap.tree, &b.path).map(|e| e.map(|e| (b.path.clone(), e))))
+        .map(|b| root::lookup(cached, &snap.tree, &b.path).map(|e| e.map(|e| (b.path.clone(), e))))
         .transpose()?
         .flatten();
-    let skip = if cached.is_some() { 0 } else { page.skip };
+    let skip = if kept.is_some() { 0 } else { page.skip };
     let (mut work, mut found, mut items, mut more, mut skipped, mut bytes, mut last) = (
         Work::default(),
         0u64,
@@ -351,75 +359,119 @@ pub fn grep(
         16 * 1024 * 1024u64,
         None,
     );
+    let files = if cached.wide() {
+        cache::WIDE_ROOTS
+    } else {
+        cache::ROOTS
+    };
+    let mut window = Vec::new();
+    let mut pending_steps = 0u64;
+    let mut walker_done = false;
     loop {
-        let next = match resume.take() {
-            Some(entry) => Some(entry),
-            None => walker.next()?,
-        };
-        let Some((file, entry)) = next else { break };
-        if visibility.hidden(&file).is_some() {
-            continue;
-        }
-        work.step()?;
-        if entry.value.kind != InodeKind::RegularFile {
-            continue;
-        }
-        let result = search::matches_bounded(
-            reader,
-            &entry,
-            None,
-            1024,
-            pattern,
-            false,
-            bytes,
-            |n, line| {
-                if boundary.is_some_and(|b| b.path == file && n <= b.line) {
-                    return Ok(true);
-                }
-                work.step()?;
-                if found < skip {
-                    found += 1;
-                    return Ok(true);
-                }
-                if items.len() == page.limit {
-                    more = true;
-                    return Ok(false);
-                }
-                last = Some(Boundary {
-                    path: file.clone(),
-                    line: n,
-                    skipped,
-                    exhausted: false,
-                });
-                items.push(SdkValue::map([
-                    ("path", SdkValue::text(&file)),
-                    ("line", SdkValue::Int(n as i64)),
-                    ("text", SdkValue::text(line.text)),
-                    ("lineTruncated", SdkValue::Bool(line.truncated)),
-                ]));
-                Ok(true)
-            },
-        );
-        match result {
-            Err(e) if e.code == "Binary" => {
-                // Binary scans disclose actual delivered bytes, including the failing window.
-                bytes =
-                    bytes.saturating_sub(
-                        e.detail.get_int("bytesScanned").unwrap_or(bytes as i64) as u64
-                    );
-                skipped += 1;
+        while !walker_done && window.len() < files {
+            let next = match resume.take() {
+                Some(entry) => Some(entry),
+                None => walker.next()?,
+            };
+            let Some((file, entry)) = next else {
+                walker_done = true;
+                break;
+            };
+            if visibility.hidden(&file).is_some() {
+                continue;
             }
-            other => {
-                let scan = other?;
-                bytes = bytes.saturating_sub(scan.bytes);
-                if scan.exhausted {
-                    return Err(query::capacity(
-                        "grep payload query budget reached; narrow the path",
-                    ));
+            if entry.value.kind == InodeKind::RegularFile {
+                let steps = pending_steps + 1;
+                pending_steps = 0;
+                window.push((file, entry, steps));
+            } else if window.is_empty() {
+                work.step()?;
+            } else {
+                pending_steps += 1;
+                if pending_steps >= files as u64 {
+                    break;
+                }
+            }
+        }
+        if !window.is_empty() {
+            let mut ids: Vec<_> = window
+                .iter()
+                .map(|(_, entry, _)| entry.value.content_root)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let mut views = cached.roots(&ids, files)?;
+            for (file, entry, steps) in window.drain(..) {
+                for _ in 0..steps {
+                    work.step()?;
+                }
+                let view = views.remove(&entry.value.content_root);
+                let result = search::matches_bounded(
+                    cached,
+                    &entry,
+                    view,
+                    1024,
+                    pattern,
+                    false,
+                    bytes,
+                    |n, line| {
+                        if boundary.is_some_and(|b| b.path == file && n <= b.line) {
+                            return Ok(true);
+                        }
+                        work.step()?;
+                        if found < skip {
+                            found += 1;
+                            return Ok(true);
+                        }
+                        if items.len() == page.limit {
+                            more = true;
+                            return Ok(false);
+                        }
+                        last = Some(Boundary {
+                            path: file.clone(),
+                            line: n,
+                            skipped,
+                            exhausted: false,
+                        });
+                        items.push(SdkValue::map([
+                            ("path", SdkValue::text(&file)),
+                            ("line", SdkValue::Int(n as i64)),
+                            ("text", SdkValue::text(line.text)),
+                            ("lineTruncated", SdkValue::Bool(line.truncated)),
+                        ]));
+                        Ok(true)
+                    },
+                );
+                match result {
+                    Err(e) if e.code == "Binary" => {
+                        // Binary scans disclose actual delivered bytes, including the failing window.
+                        bytes = bytes.saturating_sub(
+                            e.detail.get_int("bytesScanned").unwrap_or(bytes as i64) as u64,
+                        );
+                        skipped += 1;
+                    }
+                    other => {
+                        let scan = other?;
+                        bytes = bytes.saturating_sub(scan.bytes);
+                        if scan.exhausted {
+                            return Err(query::capacity(
+                                "grep payload query budget reached; narrow the path",
+                            ));
+                        }
+                    }
+                }
+                if more {
+                    break;
                 }
             }
         }
         if more {
+            break;
+        }
+        if walker_done {
+            for _ in 0..pending_steps {
+                work.step()?;
+            }
             break;
         }
     }

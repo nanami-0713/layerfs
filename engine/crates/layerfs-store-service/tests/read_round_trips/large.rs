@@ -42,9 +42,12 @@ const NONE: Counts = [0, 0, 0, 0];
 ///   that carries the pack bodies (`locate_with_packs`): `glob.large` cold
 ///   −1 statement, round trips unchanged (the joined statement's prepare
 ///   takes the range read's trip); `grep.large` stays within [`SPREAD`].
+/// - Adaptive lookahead DFS prefetching: `grep.large` SQLite cold 226 → 179,
+///   warm 186 → 155 statements (batched sibling directory root fetches and
+///   batched inode binding waves across the 1k-file tree).
 const SQLITE: &[Pin] = &[
-    pin("grep.large.cold", NONE, [0, 0, 226, 5], NONE),
-    pin("grep.large.warm", NONE, [0, 0, 186, 5], NONE),
+    pin("grep.large.cold", NONE, [0, 0, 179, 5], NONE),
+    pin("grep.large.warm", NONE, [0, 0, 155, 5], NONE),
     pin("glob.large.cold", NONE, [0, 0, 40, 5], NONE),
     pin("glob.large.warm", NONE, [0, 0, 22, 5], NONE),
 ];

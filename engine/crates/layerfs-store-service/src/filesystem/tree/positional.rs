@@ -348,7 +348,7 @@ struct InFileResume {
 /// one lookup (#818 R3), and reads through its `memo`.
 #[allow(clippy::too_many_arguments)]
 pub fn grep<'a>(
-    cached: &'a Cached,
+    cached: &'a Cached<'a>,
     memo: Memo<'a>,
     snap: &'a Snap,
     pattern: &str,
@@ -455,7 +455,8 @@ pub fn grep<'a>(
         };
         page.active_root.clear();
         page.active_root.push_str(&root);
-        walk::walk_excluding_after(
+        walk::walk_excluding_after_cached(
+            cached,
             first_memo.take().unwrap_or_else(|| Memo::new(cached)),
             snap,
             &root,
@@ -750,6 +751,7 @@ impl Page<'_> {
 /// lookup (#818 R3), and reads through its `memo`.
 #[allow(clippy::too_many_arguments)]
 pub fn glob<'a>(
+    cached: &'a Cached<'a>,
     memo: Memo<'a>,
     snap: &'a Snap,
     globs: &search::Globs,
@@ -760,7 +762,6 @@ pub fn glob<'a>(
     limit: usize,
     pos: u64,
     after_path: Option<&str>,
-    wide: bool,
 ) -> Answer {
     let effective_pos = if after_path.is_some() { 0 } else { pos };
     let mut skeleton = header(snap, path);
@@ -772,13 +773,14 @@ pub fn glob<'a>(
     let top = super::super::root::found(snap, path, entry)?;
     let within = globs.leading();
     let excluded = |file: &str| filters.excluded(file);
-    walk::walk_excluding_after(
+    walk::walk_excluding_after_cached(
+        cached,
         memo,
         snap,
         path,
         top,
         within,
-        wide,
+        cached.wide(),
         after_path,
         false,
         excluded,

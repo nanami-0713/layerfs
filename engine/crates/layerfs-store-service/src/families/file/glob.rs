@@ -45,7 +45,7 @@ pub fn glob(service: &StoreService, args: &SdkValue) -> Answer {
             &saved.recorded,
             results::glob(
                 &service.store,
-                &reader,
+                &cached,
                 &snap,
                 pattern,
                 &path,
@@ -63,18 +63,7 @@ pub fn glob(service: &StoreService, args: &SdkValue) -> Answer {
         &saved.record,
         &saved.recorded,
         positional::glob(
-            memo,
-            &snap,
-            &globs,
-            &path,
-            entry,
-            &seen,
-            &filters,
-            limit,
-            pos,
-            after_path,
-            // Wide windows where a demand costs a round trip (#818 R6).
-            cached.wide(),
+            &cached, memo, &snap, &globs, &path, entry, &seen, &filters, limit, pos, after_path,
         )
         .map(|value| visibility::settle(value, &seen, removed)),
     )

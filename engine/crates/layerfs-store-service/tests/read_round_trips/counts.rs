@@ -72,6 +72,11 @@ const NONE: Counts = [0, 0, 0, 0];
 /// - #287 E2: a listing's hidden count looks up the hiding direct-child
 ///   markers' bindings only and reads no hidden child's inode, so
 ///   `hidden.list.dir_100` −2 statements (the inode leaf's read).
+/// - Adaptive lookahead DFS: `file.glob` and `file.grep` prefetch upcoming
+///   unpruned sibling directories in adaptive batches (`16 -> 64 -> 128 -> 256`)
+///   via `Cached::hold_each` with separate directory/inode memos:
+///   `glob.tree.cold` 43 -> 41, `grep.tree_1k.cold` 138 -> 92,
+///   `grep.tree_1k.warm` 59 -> 42.
 const SQLITE: &[Pin] = &[
     // probe stat.root: 39 statements
     pin("stat.root.cold", NONE, [0, 0, 29, 5], NONE),
@@ -101,14 +106,14 @@ const SQLITE: &[Pin] = &[
     pin("glob.dir_100.cold", NONE, [0, 0, 34, 5], NONE),
     pin("glob.dir_100.warm", NONE, [0, 0, 22, 5], NONE),
     // probe glob.tree: 44
-    pin("glob.tree.cold", NONE, [0, 0, 43, 5], NONE),
+    pin("glob.tree.cold", NONE, [0, 0, 41, 5], NONE),
     pin("glob.tree.warm", NONE, [0, 0, 23, 5], NONE),
     // probe grep.one_file_dir: 49
     pin("grep.one_file_dir.cold", NONE, [0, 0, 33, 5], NONE),
     pin("grep.one_file_dir.warm", NONE, [0, 0, 22, 5], NONE),
     // probe grep.tree_1k: 131
-    pin("grep.tree_1k.cold", NONE, [0, 0, 138, 5], NONE),
-    pin("grep.tree_1k.warm", NONE, [0, 0, 59, 5], NONE),
+    pin("grep.tree_1k.cold", NONE, [0, 0, 92, 5], NONE),
+    pin("grep.tree_1k.warm", NONE, [0, 0, 42, 5], NONE),
     // #1303: `project.stats` of the whole tree (not in the probe), the
     // level walk; the ordered walk took 150 cold, 103 warm (151 hidden).
     pin("stats.tree.cold", NONE, [0, 0, 60, 12], NONE),

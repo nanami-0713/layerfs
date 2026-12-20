@@ -9,6 +9,7 @@ mod installed;
 mod kept_plans;
 mod level_walk;
 mod listing;
+mod lookahead_walk;
 mod merge_base_candidates;
 mod page_budget;
 mod saved_branch_queries;
