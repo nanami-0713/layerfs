@@ -152,6 +152,21 @@ impl<'a> Cached<'a> {
         ids.iter().map(|id| held.0.get(id).cloned()).collect()
     }
 
+    /// Whether `id` is currently held from the last [`Self::hold_each`].
+    pub fn is_held(&self, id: ObjectId) -> bool {
+        self.held.borrow().0.contains_key(&id)
+    }
+
+    /// The bytes of `id` if currently held from the last [`Self::hold_each`].
+    pub fn held_object(&self, id: ObjectId) -> Option<Vec<u8>> {
+        self.held.borrow().0.get(&id).cloned()
+    }
+
+    /// Releases any roots held by [`Self::hold_each`].
+    pub fn release_held(&self) {
+        *self.held.borrow_mut() = (HashMap::new(), 0);
+    }
+
     /// Whether the Store pays a round trip per demand (PostgreSQL), where
     /// `file.grep` and `file.glob` take wide windows (#818 R6).
     pub fn wide(&self) -> bool {

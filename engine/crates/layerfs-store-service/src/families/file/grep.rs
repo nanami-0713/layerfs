@@ -53,7 +53,7 @@ pub fn grep(service: &StoreService, args: &SdkValue) -> Answer {
             &saved.recorded,
             results::grep(
                 &service.store,
-                &reader,
+                &cached,
                 &snap,
                 pattern,
                 path.as_deref().unwrap_or("/"),

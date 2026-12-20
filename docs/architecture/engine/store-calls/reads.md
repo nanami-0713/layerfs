@@ -88,13 +88,19 @@ list: checked visible directory -> hiding direct-child markers only
 
 walk_within(snap, path)          depth-first, name order, one memo per walk
   directory windows: 64 names / 8 KiB
-    (unpaged grep and glob on PostgreSQL: 256 names / 8 KiB, #818 R6)
+    (grep and glob on PostgreSQL: 256 names / 8 KiB, #818 R6)
+  cached lookahead (file.glob and file.grep, positional and numbered):
+    prefetches upcoming unpruned sibling directories in exact DFS order in
+    adaptive batches (16 -> 64 -> 128 -> WIDE_ROOTS = 256) via Cached::hold_each,
+    lists through a dedicated 256-page directories Memo, and binds serials
+    through a separate 256-page inodes Memo in waves of up to VALUES (1,024)
   glob: enter only folders matching the globs' common literal leading
         folders (Globs::leading, from walk::leading of each)
   |
 grep: files gathered in windows of ROOTS = 64 (PostgreSQL: WIDE_ROOTS = 256)
   Cached::roots   lengths first, then roots per demand (<= 64 files, or 256
-                  on PostgreSQL; always <= 4 MiB of root bytes)
+                  on PostgreSQL; always <= 4 MiB of root bytes); used by both
+                  positional and numbered-page file.grep
   search::matches literal substring over whole text parts
   search::Reuse   content already scanned this call answered from kept lines
 ```
@@ -125,7 +131,7 @@ args.page present?  no  -> offset paging: pagePos skipped by walking
 | Part | Rule | Source |
 | --- | --- | --- |
 | Result page | One-based `page`, `pageSize` 1..=1000 (default 50); a page counts matching results, never silently filtered candidates. | [`query.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/query.rs) |
-| Paged `fs.list`, `fs.grep`, `fs.glob` | Opt-in with `page`; resume from indexed name boundaries, not by re-walking earlier names. `project.list_branches` takes `page` too, over catalog offsets. | [`results.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/results.rs), [`boundaries.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/boundaries.rs) |
+| Paged `fs.list`, `fs.grep`, `fs.glob` | Opt-in with `page`; resume from indexed name boundaries, not by re-walking earlier names. `fs.glob` and `fs.grep` reuse the call's `Cached` handle for adaptive lookahead DFS, and `fs.grep` batches candidate file roots through `Cached::roots`. `project.list_branches` takes `page` too, over catalog offsets. | [`results.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/results.rs), [`boundaries.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/boundaries.rs) |
 | `fs.revision` | Pages of revisions where a literal path changed; `traversal` `provenance` (persisted first parents) or `branch` (Commit parent, else base Layer). | [`revision.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/revision.rs), [`revision_boundaries.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/revision_boundaries.rs) |
 | `branch.commits` boundaries | At most 128 kept per process, keyed by Store, start, Branch, size and page. | [`history/pages.rs`](../../../../engine/crates/layerfs-store-service/src/history/pages.rs) |
 | Continuation token | `lfq1:<payload>:<tag>`: query and position encoded with the bridge Answer codec, authenticated by the history catalog's `query_authenticator`. Decode checks the tag (constant-time), then that every query field matches. Payload at most 4 KiB; nothing is stored. | [`continuation.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/paged/continuation.rs) |
