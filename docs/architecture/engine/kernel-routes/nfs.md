@@ -22,9 +22,12 @@ The daemon starts it and has the host's own NFS client mount it.
  +----v-----------------------------------------------------------+
  | Server                                                         |
  |  thread layerfs-nfs-accept                                     |
- |  thread layerfs-nfs-connection (one per TCP connection)        |
- |    Records::read -> answer(call) -> write_record -> Tickets::replied
- |  Kernel (synthetic kernel, shared by all connections)          |
+ |  thread layerfs-nfs-connection (one reader per TCP connection) |
+ |    acquire per-connection permit -> Records::read -> submit    |
+ |  WorkerPool (threads layerfs-nfs-worker-0..N, bounded queue)   |
+ |    answer(call) -> lock connection writer -> write_record      |
+ |    -> Tickets::replied -> release permit                       |
+ |  Kernel (synthetic kernel, shared by all workers)              |
  |    lookups, parents, files, directories, silly names,          |
  |    verifiers, names, refreshing;  Companions (AppleDouble)     |
  +----+-----------------------------------------------------------+
@@ -34,12 +37,12 @@ The daemon starts it and has the host's own NFS client mount it.
 
 | Item | Meaning | Source |
 | --- | --- | --- |
-| `Server::start` | Starts the accept thread; one connection serves one call at a time, in arrival order | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
-| `ExportConfig` | `path` (normally `/`), `uid`/`gid` shown on every inode, `read_only`, `refuse_apple_double`, `lookups_held`, `companion_spill_dir`, `companion_resident_bytes`, `companions_held`; `writable(uid, gid)` is the default | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
-| `Server::stop` | Stop accepting, shut down and join every connection, then `Kernel::release`: descriptors first, then lookup references. The engine mount stays with the caller | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
+| `Server::start` | Starts the shared bounded worker pool and accept thread; each connection reader frames records under a per-connection in-flight permit bound and submits them to the pool, while workers serialize replies per connection around `rpc::write_record` | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs), [`pool.rs`](../../../../engine/crates/layerfs-nfs/src/pool.rs) |
+| `ExportConfig` | `path` (normally `/`), `uid`/`gid` shown on every inode, `read_only`, `refuse_apple_double`, `lookups_held`, `cookies_held`, `companion_spill_dir`, `companion_resident_bytes`, `companions_held`, `workers`, `connection_in_flight`; `writable(uid, gid)` is the default | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
+| `Server::stop` | Stop accepting and join the accept thread, shut down and join every connection reader, close the worker queue and join every worker thread, then `Kernel::release`: descriptors first, then lookup references. The engine mount stays with the caller | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs), [`pool.rs`](../../../../engine/crates/layerfs-nfs/src/pool.rs) |
 | `Kernel` | What a FUSE kernel would hold for a stateless client: one lookup reference per handed-out serial, implicit file and directory descriptors with the facts last published through them, a parent index for `..` | [`references.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/references.rs) |
 | Verifier | One WRITE/COMMIT verifier per export, from the clock and process id under a random key | [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs) |
-| Futures | Run to completion on the connection thread; not ready parks the thread until woken | [`wait.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/wait.rs) |
+| Futures | Run to completion on a worker thread; not ready parks the thread until woken | [`wait.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/wait.rs) |
 
 Every NFSv3 procedure is served; MKNOD answers `NFS3ERR_NOTSUPP`, and a
 read-only export answers each changing procedure `NFS3ERR_ROFS`

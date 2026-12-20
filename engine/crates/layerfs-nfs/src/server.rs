@@ -1,13 +1,21 @@
 //! One export on one loopback TCP listener: MOUNT and NFS on the same port.
 //!
-//! Each accepted connection is served by its own thread, one call at a time,
-//! in arrival order. A call's reply is written first; only after that single
-//! send attempt returned are the publication tickets of the mutations it
-//! decided released (see [`crate::kernel::mutation::Tickets`]). Stop closes the listener and every connection, joins
-//! their threads and only then gives back the synthetic kernel's holdings,
-//! so no call is running when references are released.
+//! Each accepted TCP connection has one reader loop that frames ONC RPC
+//! records under a bounded per-connection in-flight permit limit and submits
+//! them to a server-wide bounded worker pool. Workers execute calls
+//! concurrently against the shared synthetic [`Kernel`] and serialize replies
+//! per TCP connection around [`rpc::write_record`]. A call's reply is written
+//! first; only after that single send attempt returned (or was skipped because
+//! the call produced no reply or the connection closed) are the publication
+//! tickets of the mutations it decided released (see
+//! [`crate::kernel::mutation::Tickets`]). Stop closes the listener, joins the
+//! accept thread, shuts down and joins every connection reader, closes the
+//! worker queue and joins every worker thread, and only then gives back the
+//! synthetic kernel's holdings, so no call is running when references are
+//! released.
 use crate::{
     kernel::{mutation::Tickets, Kernel, Released},
+    pool::WorkerPool,
     procedures::{
         mount,
         program::{self, Policy},
@@ -19,13 +27,32 @@ use layerfs_vfs::ports::mount::MountServices;
 use std::{
     io,
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    num::NonZeroUsize,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
     time::Instant,
 };
+
+const DEFAULT_MIN_WORKERS: usize = 4;
+const DEFAULT_MAX_WORKERS: usize = 16;
+const DEFAULT_MIN_IN_FLIGHT: usize = 8;
+const DEFAULT_MAX_IN_FLIGHT: usize = 32;
+
+fn default_workers() -> usize {
+    thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(DEFAULT_MIN_WORKERS)
+        .clamp(DEFAULT_MIN_WORKERS, DEFAULT_MAX_WORKERS)
+}
+
+fn default_in_flight(workers: usize) -> usize {
+    workers
+        .saturating_mul(2)
+        .clamp(DEFAULT_MIN_IN_FLIGHT, DEFAULT_MAX_IN_FLIGHT)
+}
 
 /// What the export shows and allows.
 #[derive(Clone, Debug)]
@@ -59,6 +86,13 @@ pub struct ExportConfig {
     /// Maximum AppleDouble companion index entries held at once;
     /// [`crate::apple_double::companions::HELD`] by default.
     pub companions_held: usize,
+    /// Number of shared worker threads serving RPCs across connections.
+    /// `None` derives a bounded default from host parallelism.
+    pub workers: Option<usize>,
+    /// Maximum in-flight RPC records permitted per TCP connection before the
+    /// reader applies TCP backpressure. `None` derives a bounded default from
+    /// the worker count.
+    pub connection_in_flight: Option<usize>,
 }
 impl ExportConfig {
     /// A writable export of "/" shown as `uid`:`gid`, refusing AppleDouble
@@ -75,6 +109,8 @@ impl ExportConfig {
             companion_spill_dir: None,
             companion_resident_bytes: crate::apple_double::companions::RESIDENT_BYTES,
             companions_held: crate::apple_double::companions::HELD,
+            workers: None,
+            connection_in_flight: None,
         }
     }
 }
@@ -161,6 +197,125 @@ impl Refresher {
     }
 }
 
+struct Connection {
+    writer: Mutex<TcpStream>,
+    control: TcpStream,
+    closed: AtomicBool,
+    in_flight: Mutex<usize>,
+    permit_available: Condvar,
+    max_in_flight: usize,
+}
+
+impl Connection {
+    fn new(writer: TcpStream, control: TcpStream, max_in_flight: usize) -> Self {
+        Self {
+            writer: Mutex::new(writer),
+            control,
+            closed: AtomicBool::new(false),
+            in_flight: Mutex::new(0),
+            permit_available: Condvar::new(),
+            max_in_flight: max_in_flight.max(1),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn has_in_flight(&self) -> bool {
+        *self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            > 0
+    }
+
+    fn mark_closed_and_shutdown(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            drop(self.control.shutdown(Shutdown::Both));
+        }
+    }
+
+    fn wake_permits(&self) {
+        let _guard = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.permit_available.notify_all();
+    }
+
+    fn close(&self) {
+        self.mark_closed_and_shutdown();
+        self.wake_permits();
+    }
+
+    fn acquire_permit(self: &Arc<Self>, stopping: &AtomicBool) -> Option<ConnectionPermit> {
+        let mut in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        while *in_flight >= self.max_in_flight {
+            if self.is_closed() || stopping.load(Ordering::Acquire) {
+                return None;
+            }
+            in_flight = self
+                .permit_available
+                .wait(in_flight)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+        if self.is_closed() || stopping.load(Ordering::Acquire) {
+            return None;
+        }
+        *in_flight += 1;
+        Some(ConnectionPermit {
+            connection: Arc::clone(self),
+        })
+    }
+
+    fn write_reply(&self, reply: &[u8]) {
+        if self.is_closed() {
+            return;
+        }
+        let mut stream = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if self.is_closed() {
+            return;
+        }
+        let sent = rpc::write_record(&mut *stream, reply);
+        if sent.is_err() {
+            self.mark_closed_and_shutdown();
+        }
+        drop(stream);
+        if sent.is_err() {
+            self.wake_permits();
+        }
+    }
+}
+
+struct ConnectionPermit {
+    connection: Arc<Connection>,
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        let mut in_flight = self
+            .connection
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *in_flight -= 1;
+        self.connection.permit_available.notify_one();
+    }
+}
+
+struct Job {
+    connection: Arc<Connection>,
+    record: Vec<u8>,
+    _permit: ConnectionPermit,
+}
+
 struct Shared {
     kernel: Kernel,
     /// The WRITE/COMMIT verifier: fresh for every export.
@@ -170,7 +325,9 @@ struct Shared {
     stopping: AtomicBool,
     exited: AtomicBool,
     joined: AtomicBool,
-    connections: Mutex<Vec<(TcpStream, JoinHandle<()>)>>,
+    connection_in_flight: usize,
+    pool: WorkerPool<Job>,
+    connections: Mutex<Vec<(Arc<Connection>, JoinHandle<()>)>>,
 }
 /// A running export.
 pub struct Server {
@@ -187,6 +344,12 @@ impl Server {
         config: ExportConfig,
     ) -> io::Result<Self> {
         let address = listener.local_addr()?;
+        let worker_count = config.workers.unwrap_or_else(default_workers).max(1);
+        let connection_in_flight = config
+            .connection_in_flight
+            .unwrap_or_else(|| default_in_flight(worker_count))
+            .max(1);
+        let queue_capacity = worker_count.saturating_mul(4).max(connection_in_flight);
         let kernel = Kernel::new(services, mount, config.uid, config.gid)
             .refusing_apple_double(config.refuse_apple_double)
             .holding(config.lookups_held)
@@ -204,12 +367,26 @@ impl Server {
             stopping: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             joined: AtomicBool::new(false),
+            connection_in_flight,
+            pool: WorkerPool::new(queue_capacity),
             connections: Mutex::default(),
         });
+        let worker_shared = shared.clone();
+        shared
+            .pool
+            .start(worker_count, move |job| run_job(&worker_shared, job))?;
         let accepting = shared.clone();
-        let accept = thread::Builder::new()
+        let accept = match thread::Builder::new()
             .name("layerfs-nfs-accept".into())
-            .spawn(move || accept_loop(&listener, &accepting))?;
+            .spawn(move || accept_loop(&listener, &accepting))
+        {
+            Ok(accept) => accept,
+            Err(error) => {
+                shared.stopping.store(true, Ordering::Release);
+                shared.pool.close_and_join();
+                return Err(error);
+            }
+        };
         Ok(Self {
             address,
             shared,
@@ -297,12 +474,14 @@ impl Server {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner()),
         );
-        for (stream, _) in &connections {
-            drop(stream.shutdown(Shutdown::Both));
+        for (connection, _) in &connections {
+            connection.close();
         }
+        self.shared.pool.reject_submissions();
         for (_, thread) in connections {
             drop(thread.join());
         }
+        self.shared.pool.close_and_join();
         self.shared.joined.store(true, Ordering::Release);
         self.shared.kernel.release()
     }
@@ -320,43 +499,76 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
         }
         let Ok(stream) = stream else { continue };
         drop(stream.set_nodelay(true));
+        let Ok(writer) = stream.try_clone() else {
+            continue;
+        };
         let Ok(control) = stream.try_clone() else {
             continue;
         };
+        let conn = Arc::new(Connection::new(
+            writer,
+            control,
+            shared.connection_in_flight,
+        ));
         let serving = shared.clone();
+        let reader_conn = Arc::clone(&conn);
         let spawned = thread::Builder::new()
             .name("layerfs-nfs-connection".into())
-            .spawn(move || connection(stream, &serving));
+            .spawn(move || connection(stream, reader_conn, &serving));
         if let Ok(thread) = spawned {
             let mut connections = shared
                 .connections
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            // A closed connection's thread has ended; forget it.
-            connections.retain(|(_, thread)| !thread.is_finished());
-            connections.push((control, thread));
+            // A closed connection whose reader ended and whose workers all
+            // drained can be forgotten.
+            connections
+                .retain(|(existing, thread)| !thread.is_finished() || existing.has_in_flight());
+            connections.push((conn, thread));
         }
     }
 }
-fn connection(mut stream: TcpStream, shared: &Shared) {
+fn connection(mut stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
     let mut records = rpc::Records::new();
-    while let Ok(Some(record)) = records.read(&mut stream) {
-        if shared.stopping.load(Ordering::Acquire) {
+    loop {
+        let Some(permit) = conn.acquire_permit(&shared.stopping) else {
             return;
-        }
-        let mut tickets = Tickets::default();
-        let Some(reply) = answer(shared, &record, &mut tickets) else {
-            tickets.replied(&shared.kernel);
-            continue;
         };
-        // The single reply attempt, then the release of every ticket it
-        // owed, whether or not the reply reached the client.
-        let sent = rpc::write_record(&mut stream, &reply);
-        tickets.replied(&shared.kernel);
-        if sent.is_err() {
-            return;
+        match records.read(&mut stream) {
+            Ok(Some(record)) => {
+                if shared.stopping.load(Ordering::Acquire) || conn.is_closed() {
+                    return;
+                }
+                let job = Job {
+                    connection: Arc::clone(&conn),
+                    record,
+                    _permit: permit,
+                };
+                if shared.pool.submit(job).is_err() {
+                    return;
+                }
+            }
+            Ok(None) => return,
+            Err(_) => {
+                conn.close();
+                return;
+            }
         }
     }
+}
+fn run_job(shared: &Shared, job: Job) {
+    if shared.stopping.load(Ordering::Acquire) || job.connection.is_closed() {
+        return;
+    }
+    let mut tickets = Tickets::default();
+    let Some(reply) = answer(shared, &job.record, &mut tickets) else {
+        tickets.replied(&shared.kernel);
+        return;
+    };
+    // The single reply attempt (serialized per connection), then the release
+    // of every ticket it owed, whether or not the reply reached the client.
+    job.connection.write_reply(&reply);
+    tickets.replied(&shared.kernel);
 }
 /// A verifier no earlier export of this process or machine is likely to
 /// have used: the clock and the process, under a per-process random key.

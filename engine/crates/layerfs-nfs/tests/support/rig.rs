@@ -48,6 +48,10 @@ pub struct Rig {
     pub companions_held: usize,
     /// Optional explicit spill directory override for AppleDouble companions.
     pub companion_spill_dir: Option<PathBuf>,
+    /// Optional override for the export's worker thread count.
+    pub workers: Option<usize>,
+    /// Optional override for the per-connection in-flight RPC permit bound.
+    pub connection_in_flight: Option<usize>,
 }
 impl Rig {
     /// Initializes a Store from `source`, publishes Branch `main` at that
@@ -154,6 +158,8 @@ impl Rig {
             companion_resident_bytes: layerfs_nfs::apple_double::companions::RESIDENT_BYTES,
             companions_held: layerfs_nfs::apple_double::companions::HELD,
             companion_spill_dir: None,
+            workers: None,
+            connection_in_flight: None,
         }
     }
     fn spill_dir(&self, sub: &str) -> PathBuf {
@@ -200,6 +206,8 @@ impl Rig {
                 companion_spill_dir: Some(self.spill_dir("export")),
                 companion_resident_bytes: self.companion_resident_bytes,
                 companions_held: self.companions_held,
+                workers: self.workers,
+                connection_in_flight: self.connection_in_flight,
             },
         )
         .unwrap()
@@ -272,6 +280,8 @@ impl Rig {
                 companion_spill_dir: Some(self.spill_dir(&format!("view-{}", view.1.owner_id()))),
                 companion_resident_bytes: self.companion_resident_bytes,
                 companions_held: self.companions_held,
+                workers: self.workers,
+                connection_in_flight: self.connection_in_flight,
             },
         )
         .unwrap()
