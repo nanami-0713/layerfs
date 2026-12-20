@@ -43,10 +43,12 @@ pub(crate) trait HistoryStatements {
     }
 }
 
-/// One column of an array statement; only PostgreSQL reads them.
+/// One parameter of an array-batched statement.
 pub(crate) enum Column {
     I64(Vec<i64>),
     Bytes(Vec<Vec<u8>>),
+    Int(i64),
+    Text(String),
 }
 
 /// Engine statements under the shared Metadata and Objects bounds; every

@@ -38,6 +38,16 @@ impl HistoryStatements for Transaction<'_> {
                 " ORDER BY grp, seq",
                 groups,
             )),
+            (
+                "operator_snapshot_header",
+                [Column::Text(project), Column::Int(limit), Column::Bytes(extra_ids)],
+            ) => Some(sqlite_snapshot_header(self, project, *limit, extra_ids)),
+            ("operator_project_branches", [Column::Text(project), Column::Bytes(ids)]) => {
+                Some(sqlite_project_branches(self, project, ids))
+            }
+            ("operator_commit_windows", [Column::Bytes(heads), Column::Int(limit)]) => {
+                Some(sqlite_commit_windows(self, heads, *limit))
+            }
             _ => None,
         }
     }
@@ -85,6 +95,212 @@ fn sqlite_batch_i64(
             .join(",");
         let sql = format!("{prefix}({placeholders}){suffix}");
         let params = page.iter().copied().map(Param::I64).collect();
+        rows.extend(tx.query(&sql, params)?);
+    }
+    Ok(rows)
+}
+
+fn sqlite_snapshot_header(
+    tx: &Transaction<'_>,
+    project: &str,
+    limit: i64,
+    extra_ids: &[Vec<u8>],
+) -> Result<Vec<Record>, BackendError> {
+    let chunk = tx.input_limit(1, 128, 4)?;
+    let first_extra = &extra_ids[..extra_ids.len().min(chunk)];
+    let mut sql = String::from(
+        "WITH s AS (\
+         SELECT layer_stack_id, name, scope_id, profile_id, head_layer_id \
+         FROM layer_stack \
+         WHERE name = ? \
+           AND NOT EXISTS (SELECT 1 FROM layer_stack_retired r WHERE r.layer_stack_id = layer_stack.layer_stack_id)\
+         ) \
+         SELECT 0 AS kind, \
+           s.layer_stack_id, s.name, s.scope_id, s.profile_id, s.head_layer_id, \
+           NULL, NULL, NULL, NULL, NULL, NULL, \
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL \
+         FROM s \
+         UNION ALL \
+         SELECT 1 AS kind, \
+           NULL, NULL, NULL, NULL, NULL, \
+           b.branch_id, b.layer_stack_id, b.name, b.base_layer_id, b.head_commit_id, b.forked_from_id, \
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL \
+         FROM (\
+           SELECT b.branch_id, b.layer_stack_id, b.name, b.base_layer_id, b.head_commit_id, b.forked_from_id \
+           FROM branch b JOIN s ON s.layer_stack_id = b.layer_stack_id \
+           WHERE NOT EXISTS (SELECT 1 FROM branch_retired r WHERE r.branch_id = b.branch_id) \
+           ORDER BY b.name LIMIT ?\
+         ) b",
+    );
+    let mut params = Vec::with_capacity(2 + first_extra.len());
+    params.push(Param::Text(project.to_owned()));
+    params.push(Param::I64(limit));
+    if !first_extra.is_empty() {
+        let placeholders = std::iter::repeat_n("?", first_extra.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        sql.push_str(&format!(
+            " UNION ALL \
+             SELECT 2 AS kind, \
+               NULL, NULL, NULL, NULL, NULL, \
+               b.branch_id, b.layer_stack_id, b.name, b.base_layer_id, b.head_commit_id, b.forked_from_id, \
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL \
+             FROM branch b JOIN s ON s.layer_stack_id = b.layer_stack_id \
+             WHERE b.branch_id IN ({placeholders}) \
+               AND NOT EXISTS (SELECT 1 FROM branch_retired r WHERE r.branch_id = b.branch_id)"
+        ));
+        params.extend(first_extra.iter().cloned().map(Param::Bytes));
+    }
+    sql.push_str(
+        " UNION ALL \
+         SELECT 3 AS kind, \
+           NULL, NULL, NULL, NULL, NULL, \
+           NULL, NULL, NULL, NULL, NULL, NULL, \
+           t.logical, t.canonical, t.stored, t.metadata, \
+           (SELECT page_count FROM pragma_page_count), \
+           (SELECT freelist_count FROM pragma_freelist_count), \
+           (SELECT page_size FROM pragma_page_size), \
+           t.init_entries, t.init_files, t.init_bytes, t.init_canonical, t.init_stored, t.init_metadata, t.init_millis \
+         FROM store_totals t \
+         WHERE t.id = 1 AND EXISTS (SELECT 1 FROM s) \
+         ORDER BY 1, 9",
+    );
+    let mut rows = tx.query(&sql, params)?;
+    if rows.is_empty() || extra_ids.len() <= chunk {
+        return Ok(rows);
+    }
+    for page in extra_ids[chunk..].chunks(chunk) {
+        let placeholders = std::iter::repeat_n("?", page.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let overflow_sql = format!(
+            "SELECT 2 AS kind, \
+               NULL, NULL, NULL, NULL, NULL, \
+               b.branch_id, b.layer_stack_id, b.name, b.base_layer_id, b.head_commit_id, b.forked_from_id, \
+               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL \
+             FROM layer_stack s \
+             JOIN branch b ON b.layer_stack_id = s.layer_stack_id \
+             WHERE s.name = ? \
+               AND NOT EXISTS (SELECT 1 FROM layer_stack_retired d WHERE d.layer_stack_id = s.layer_stack_id) \
+               AND b.branch_id IN ({placeholders}) \
+               AND NOT EXISTS (SELECT 1 FROM branch_retired r WHERE r.branch_id = b.branch_id) \
+             ORDER BY b.name"
+        );
+        let mut overflow_params = Vec::with_capacity(1 + page.len());
+        overflow_params.push(Param::Text(project.to_owned()));
+        overflow_params.extend(page.iter().cloned().map(Param::Bytes));
+        rows.extend(tx.query(&overflow_sql, overflow_params)?);
+    }
+    Ok(rows)
+}
+
+fn sqlite_project_branches(
+    tx: &Transaction<'_>,
+    project: &str,
+    ids: &[Vec<u8>],
+) -> Result<Vec<Record>, BackendError> {
+    let chunk = tx.input_limit(1, 128, 2)?;
+    let first = &ids[..ids.len().min(chunk)];
+    let mut sql = String::from(
+        "WITH s AS (\
+         SELECT layer_stack_id, name, scope_id, profile_id, head_layer_id \
+         FROM layer_stack \
+         WHERE name = ? \
+           AND NOT EXISTS (SELECT 1 FROM layer_stack_retired r WHERE r.layer_stack_id = layer_stack.layer_stack_id)\
+         ) \
+         SELECT 0 AS kind, \
+           s.layer_stack_id, s.name, s.scope_id, s.profile_id, s.head_layer_id, \
+           NULL, NULL, NULL, NULL, NULL, NULL \
+         FROM s",
+    );
+    let mut params = Vec::with_capacity(1 + first.len());
+    params.push(Param::Text(project.to_owned()));
+    if !first.is_empty() {
+        let placeholders = std::iter::repeat_n("?", first.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        sql.push_str(&format!(
+            " UNION ALL \
+             SELECT 1 AS kind, \
+               NULL, NULL, NULL, NULL, NULL, \
+               b.branch_id, b.layer_stack_id, b.name, b.base_layer_id, b.head_commit_id, b.forked_from_id \
+             FROM branch b JOIN s ON s.layer_stack_id = b.layer_stack_id \
+             WHERE b.branch_id IN ({placeholders}) \
+               AND NOT EXISTS (SELECT 1 FROM branch_retired r WHERE r.branch_id = b.branch_id)"
+        ));
+        params.extend(first.iter().cloned().map(Param::Bytes));
+    }
+    sql.push_str(" ORDER BY 1, 9");
+    let mut rows = tx.query(&sql, params)?;
+    if rows.is_empty() || ids.len() <= chunk {
+        return Ok(rows);
+    }
+    for page in ids[chunk..].chunks(chunk) {
+        let placeholders = std::iter::repeat_n("?", page.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let overflow_sql = format!(
+            "SELECT 1 AS kind, \
+               NULL, NULL, NULL, NULL, NULL, \
+               b.branch_id, b.layer_stack_id, b.name, b.base_layer_id, b.head_commit_id, b.forked_from_id \
+             FROM layer_stack s \
+             JOIN branch b ON b.layer_stack_id = s.layer_stack_id \
+             WHERE s.name = ? \
+               AND NOT EXISTS (SELECT 1 FROM layer_stack_retired d WHERE d.layer_stack_id = s.layer_stack_id) \
+               AND b.branch_id IN ({placeholders}) \
+               AND NOT EXISTS (SELECT 1 FROM branch_retired r WHERE r.branch_id = b.branch_id) \
+             ORDER BY b.name"
+        );
+        let mut overflow_params = Vec::with_capacity(1 + page.len());
+        overflow_params.push(Param::Text(project.to_owned()));
+        overflow_params.extend(page.iter().cloned().map(Param::Bytes));
+        rows.extend(tx.query(&overflow_sql, overflow_params)?);
+    }
+    Ok(rows)
+}
+
+fn sqlite_commit_windows(
+    tx: &Transaction<'_>,
+    heads: &[Vec<u8>],
+    limit: i64,
+) -> Result<Vec<Record>, BackendError> {
+    if heads.is_empty() || limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let chunk = tx.input_limit(1, 128, 2)?;
+    let mut rows = Vec::new();
+    for page in heads.chunks(chunk) {
+        let placeholders = std::iter::repeat_n("?", page.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "WITH RECURSIVE seg(head_id, n, run, top, want) AS (\
+               SELECT l.commit_id, 0, l.run, l.depth, ? \
+               FROM commit_lineage l \
+               WHERE l.commit_id IN ({placeholders}) \
+               UNION ALL \
+               SELECT seg.head_id, seg.n + 1, p.run, p.depth, seg.want - (seg.top - b.depth + 1) \
+               FROM seg \
+               JOIN commit_lineage b ON b.commit_id = seg.run \
+               JOIN \"commit\" o ON o.commit_id = b.commit_id \
+               JOIN commit_lineage p ON p.commit_id = o.parent_commit_id \
+               WHERE seg.want > seg.top - b.depth + 1\
+             ) \
+             SELECT seg.head_id, \
+               c.commit_id, c.layer_stack_id, c.root_id, c.parent_commit_id, c.base_layer_id, \
+               c.second_parent_id, c.branch_id, c.via, c.message, c.merged_from_id, c.created_ms, \
+               c.logical, c.new_canonical, c.new_stored, c.new_metadata, c.lww, c.displaced_id, \
+               c.attempt, c.caller, \
+               seg.n, l.depth \
+             FROM seg \
+             JOIN commit_lineage l \
+               ON l.run = seg.run AND l.depth <= seg.top AND l.depth > seg.top - seg.want \
+             JOIN \"commit\" c ON c.commit_id = l.commit_id \
+             ORDER BY seg.head_id, seg.n, l.depth DESC"
+        );
+        let mut params = Vec::with_capacity(1 + page.len());
+        params.push(Param::I64(limit));
+        params.extend(page.iter().cloned().map(Param::Bytes));
         rows.extend(tx.query(&sql, params)?);
     }
     Ok(rows)

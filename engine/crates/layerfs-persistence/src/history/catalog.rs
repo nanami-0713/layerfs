@@ -1,7 +1,7 @@
 //! shared backend history catalog contract delegation.
 use super::{
     counters::allocation,
-    graph::{branch, commit, layerstack, merge},
+    graph::{branch, commit, layerstack, merge, operator},
     index::hints,
     lineage::ancestry,
     provider::HistoryProvider,
@@ -628,6 +628,62 @@ impl HistoryCatalog for HistoryProvider {
 
     fn gc_reconcile_machine(&self, machine: &str, incarnation: &str) -> HistoryResult<GcReconcile> {
         super::super::gc::admission::intents::reconcile_machine(self, machine, incarnation)
+    }
+
+    fn project_snapshot_header(
+        &self,
+        project: &HistoryName,
+        branch_limit: u16,
+        extra_branches: &[BranchId],
+    ) -> HistoryResult<Option<ProjectSnapshotHeader>> {
+        self.read_statement(|tx| {
+            operator::snapshot_header(tx, project, branch_limit, extra_branches)
+        })
+    }
+
+    fn project_branches_by_ids(
+        &self,
+        project: &HistoryName,
+        ids: &[BranchId],
+    ) -> HistoryResult<Option<(LayerStackRecord, Vec<BranchRecord>)>> {
+        self.read_statement(|tx| operator::project_branches(tx, project, ids))
+    }
+
+    fn layer_chain_window(&self, head: LayerId, limit: u16) -> HistoryResult<Vec<LayerChainEntry>> {
+        self.read_statement(|tx| operator::layer_chain_window(tx, head, limit))
+    }
+
+    fn commit_windows(
+        &self,
+        heads: &[CommitId],
+        per_head_limit: u16,
+    ) -> HistoryResult<std::collections::BTreeMap<CommitId, Vec<CommitRecord>>> {
+        if heads.is_empty() || per_head_limit == 0 {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.read_statement(|tx| operator::commit_windows(tx, heads, per_head_limit))
+    }
+
+    fn commit_history_cursor(
+        &self,
+        branch: BranchId,
+        anchor: CommitId,
+        position: CommitId,
+    ) -> HistoryResult<Vec<u8>> {
+        use layerfs_history::catalog::query::{self, Context, Cursor, Range};
+        query::encode(
+            Context {
+                key: &self.cursor_key,
+                catalog: self.catalog_id,
+                incarnation: self.incarnation,
+                range: Range::CommitAncestry,
+                subject: branch.as_slice(),
+            },
+            &Cursor {
+                anchor: anchor.as_slice().to_vec(),
+                position: position.as_slice().to_vec(),
+            },
+        )
     }
 }
 

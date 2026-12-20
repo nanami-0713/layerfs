@@ -97,6 +97,9 @@ pub(crate) fn history(key: &str) -> Result<&'static str, BackendError> {
             Ok(include_str!("../../../sql/sqlite/history/stack/insert.sql"))
         }
         "layerstack_layer_by_id" => Ok(include_str!("../../../sql/sqlite/history/layer/by_id.sql")),
+        "operator_layer_chain_window" => Ok(include_str!(
+            "../../../sql/sqlite/history/operator/layer_chain_window.sql"
+        )),
         "layerstack_layer_by_source" => Ok(include_str!(
             "../../../sql/sqlite/history/layer/by_source.sql"
         )),

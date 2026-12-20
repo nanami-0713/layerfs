@@ -157,6 +157,27 @@ const READS: &[Read] = &[
         keys: &["lineage_chain_window"],
         pg_only: false,
     },
+    // Batched operator snapshot reads.
+    Read {
+        called: "snapshot_header",
+        keys: &["operator_snapshot_header"],
+        pg_only: false,
+    },
+    Read {
+        called: "project_branches",
+        keys: &["operator_project_branches"],
+        pg_only: false,
+    },
+    Read {
+        called: "layer_chain_window",
+        keys: &["operator_layer_chain_window"],
+        pg_only: false,
+    },
+    Read {
+        called: "commit_windows",
+        keys: &["operator_commit_windows"],
+        pg_only: false,
+    },
     // Init's acquisition reads (#818 I3a); `postgresql_acquisition_reads`
     // runs each one on a real server against SQLite's answers.
     Read {

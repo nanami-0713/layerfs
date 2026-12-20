@@ -135,46 +135,7 @@ pub struct ReadContext {
     pub recorded: Option<HistoryResult<Option<BranchRecord>>>,
 }
 
-/// [`HistoryCatalog::read_context`]'s default: the stack, the Branch and the
-/// node's record, read one after another in that order, each read only when
-/// the one before found its row. It reads neither the markers nor the
-/// recorded Branch: the caller reads them where it always did, so a provider
-/// without the one statement sends the same statements in the same order as
-/// before, refusals included (#818 R5).
-pub fn read_context_serial<C: HistoryCatalog + ?Sized>(
-    catalog: &C,
-    project: &HistoryName,
-    target: &ContextTarget,
-) -> HistoryResult<ReadContext> {
-    let mut context = ReadContext::default();
-    let Some(stack) = catalog.layer_stack_named(project)? else {
-        return Ok(context);
-    };
-    let node = match target {
-        ContextTarget::Main => NodeId::Layer(stack.head_layer),
-        ContextTarget::Node(node) => *node,
-        ContextTarget::Branch(name) => {
-            let found = catalog.branch_named(stack.id, name)?;
-            let Some(branch) = found else {
-                context.stack = Some(stack);
-                return Ok(context);
-            };
-            let node = branch
-                .head_commit
-                .map_or(NodeId::Layer(branch.base_layer), NodeId::Commit);
-            context.branch = Some(branch);
-            node
-        }
-    };
-    context.stack = Some(stack);
-    context.node = match node {
-        NodeId::Commit(id) => catalog
-            .commit(id)?
-            .map(|record| NodeRecord::Commit(Box::new(record))),
-        NodeId::Layer(id) => catalog.layer(id)?.map(NodeRecord::Layer),
-    };
-    Ok(context)
-}
+pub use super::batch::{first_parent_window_serial, read_context_serial};
 
 /// One Commit of a first-parent window ([`HistoryCatalog::first_parent_window`]):
 /// the Commit's record and the `history_serial` it records, as
@@ -186,45 +147,6 @@ pub struct ChainRow {
     pub record: CommitRecord,
     /// Its `history_serial`.
     pub serial: u64,
-}
-
-/// [`HistoryCatalog::first_parent_window`]'s default: from `head`, each
-/// Commit's record and then its serial, then its first parent, until
-/// `count` rows, a Commit without a row, or a Commit whose parent is its
-/// base Layer. A row that fails ends the window with its error, so a caller
-/// meets the failure only on reaching that row (#818 H4).
-pub fn first_parent_window_serial<C: HistoryCatalog + ?Sized>(
-    catalog: &C,
-    head: CommitId,
-    count: usize,
-) -> HistoryResult<Vec<HistoryResult<ChainRow>>> {
-    let mut rows = Vec::new();
-    let mut next = Some(head);
-    while let Some(id) = next.filter(|_| rows.len() < count) {
-        let row = catalog.commit(id).and_then(|record| {
-            let Some(record) = record else {
-                return Ok(None);
-            };
-            let serial = match catalog.node_history_serial(NodeId::Commit(id)) {
-                Ok(serial) => serial.unwrap_or(0),
-                Err(crate::error::HistoryError::Unsupported(_)) => 0,
-                Err(error) => return Err(error),
-            };
-            Ok(Some(ChainRow { record, serial }))
-        });
-        match row {
-            Ok(None) => break,
-            Ok(Some(row)) => {
-                next = row.record.parent;
-                rows.push(Ok(row));
-            }
-            Err(error) => {
-                rows.push(Err(error));
-                break;
-            }
-        }
-    }
-    Ok(rows)
 }
 
 /// What a mount's registration read beside its intent
@@ -958,6 +880,65 @@ pub trait HistoryCatalog: Send + Sync {
         nodes: &[NodeId],
     ) -> HistoryResult<std::collections::BTreeMap<NodeId, layerfs_content::ObjectId>> {
         super::batch::node_roots_one_by_one(self, nodes)
+    }
+
+    /// Lightweight header state of `project` in one read transaction: the named
+    /// stack, up to `branch_limit` visible Branches in name order plus
+    /// `more_branches`, any additional visible Branches in `extra_branches`,
+    /// and Store totals. Returns `None` when no visible stack has that name.
+    fn project_snapshot_header(
+        &self,
+        project: &HistoryName,
+        branch_limit: u16,
+        extra_branches: &[BranchId],
+    ) -> HistoryResult<Option<super::operator::ProjectSnapshotHeader>> {
+        super::operator::project_snapshot_header_serial(self, project, branch_limit, extra_branches)
+    }
+
+    /// The named stack and every visible Branch of that stack whose identity
+    /// appears in `ids`, in one batched read. Returns `None` when no visible
+    /// stack has that name.
+    fn project_branches_by_ids(
+        &self,
+        project: &HistoryName,
+        ids: &[BranchId],
+    ) -> HistoryResult<Option<(LayerStackRecord, Vec<BranchRecord>)>> {
+        super::operator::project_branches_by_ids_serial(self, project, ids)
+    }
+
+    /// Up to `limit` Layers descending from `head` along the stack chain with
+    /// each Layer's `source_branch` name (including retired Branches), in one
+    /// query using `layer_lineage(layer_stack_id, height)`.
+    fn layer_chain_window(
+        &self,
+        head: LayerId,
+        limit: u16,
+    ) -> HistoryResult<Vec<super::operator::LayerChainEntry>> {
+        super::operator::layer_chain_window_serial(self, head, limit)
+    }
+
+    /// Up to `per_head_limit` first-parent Commits newest first for each
+    /// distinct head in `heads`, in one batched query using
+    /// `commit_lineage(run, depth)`.
+    fn commit_windows(
+        &self,
+        heads: &[CommitId],
+        per_head_limit: u16,
+    ) -> HistoryResult<std::collections::BTreeMap<CommitId, Vec<CommitRecord>>> {
+        super::operator::commit_windows_serial(self, heads, per_head_limit)
+    }
+
+    /// Encodes an authenticated `commit_history` continuation cursor for
+    /// `branch` anchored at `anchor` and resuming after `position`.
+    fn commit_history_cursor(
+        &self,
+        _branch: BranchId,
+        _anchor: CommitId,
+        _position: CommitId,
+    ) -> HistoryResult<Vec<u8>> {
+        Err(crate::error::HistoryError::Unsupported(
+            "Commit history continuation cursor",
+        ))
     }
 }
 

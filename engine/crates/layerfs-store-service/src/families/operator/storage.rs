@@ -12,6 +12,10 @@ use std::sync::Arc;
 
 pub fn stats(store: &Arc<Store>) -> Answer {
     let value = store.history().statistics().map_err(args::history)?;
+    Ok(format_stats(&value))
+}
+
+pub(super) fn format_stats(value: &layerfs_history::StoreStatistics) -> SdkValue {
     let ratio = |n: u64, d: u64| {
         if d == 0 {
             SdkValue::Null
@@ -19,7 +23,7 @@ pub fn stats(store: &Arc<Store>) -> Answer {
             SdkValue::text(format!("{:.6}", n as f64 / d as f64))
         }
     };
-    Ok(SdkValue::map([
+    SdkValue::map([
         ("logical", SdkValue::Int(value.logical as i64)),
         ("canonical", SdkValue::Int(value.canonical as i64)),
         ("stored", SdkValue::Int(value.stored as i64)),
@@ -42,7 +46,7 @@ pub fn stats(store: &Arc<Store>) -> Answer {
                 ])
             }),
         ),
-    ]))
+    ])
 }
 
 pub fn commits(store: &Arc<Store>, args: &SdkValue) -> Answer {

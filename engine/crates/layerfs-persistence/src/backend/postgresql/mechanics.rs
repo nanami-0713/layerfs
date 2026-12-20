@@ -44,6 +44,14 @@ impl HistoryStatements for Transaction<'_> {
                         bytes += values.iter().map(|v| v.len() as u64).sum::<u64>();
                         Box::new(values)
                     }
+                    Column::Int(value) => {
+                        bytes += 8;
+                        Box::new(value)
+                    }
+                    Column::Text(value) => {
+                        bytes += value.len() as u64;
+                        Box::new(value)
+                    }
                 }
             })
             .collect();

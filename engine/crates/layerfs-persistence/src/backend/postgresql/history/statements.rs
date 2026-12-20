@@ -128,6 +128,9 @@ pub(crate) fn qualified(key: &str) -> Option<&'static str> {
         "lineage_chain_window" => Some(include_str!(
             "../../../../sql/postgresql/history/node/lineage_chain_window.sql"
         )),
+        "operator_layer_chain_window" => Some(include_str!(
+            "../../../../sql/postgresql/history/operator/layer_chain_window.sql"
+        )),
         // Init's acquisition reads (#818 I3a): each window joined to the
         // live owner row; the owner row alone serves `work` and every
         // ordinary write unit's owner check.
@@ -201,6 +204,15 @@ pub(crate) fn arrays(key: &str) -> Option<&'static str> {
         )),
         "hint_blocks_of_groups" => Some(include_str!(
             "../../../../sql/postgresql/history/index/hint_blocks_of_groups.sql"
+        )),
+        "operator_snapshot_header" => Some(include_str!(
+            "../../../../sql/postgresql/history/operator/snapshot_header.sql"
+        )),
+        "operator_project_branches" => Some(include_str!(
+            "../../../../sql/postgresql/history/operator/project_branches.sql"
+        )),
+        "operator_commit_windows" => Some(include_str!(
+            "../../../../sql/postgresql/history/operator/commit_windows.sql"
         )),
         _ => None,
     }

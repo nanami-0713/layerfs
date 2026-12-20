@@ -30,8 +30,8 @@ pub use admission::authority::{
 pub use admission::holder::MountHolderView;
 
 pub use catalog::{
-    ChainRow, ContextTarget, HistoryCatalog, HistoryCatalogConfig, MountMarkers, NamedSnapshot,
-    NodeRecord, PublishLane, ReadContext,
+    ChainRow, ContextTarget, HistoryCatalog, HistoryCatalogConfig, LayerChainEntry, MountMarkers,
+    NamedSnapshot, NodeRecord, ProjectSnapshotHeader, PublishLane, ReadContext,
 };
 pub use error::{
     GcHolder, HistoryError, HistoryResult, MountHolders, OpConflict, UnknownOutcomeState,
