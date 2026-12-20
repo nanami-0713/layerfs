@@ -6,10 +6,11 @@
 //! `config/image.env` ([`FILE`]): each entry `K=V` followed by a NUL, root's
 //! 0600, so a reopen gives its commands the same variables whatever later
 //! happens to the image's records. The helper's exec stage reads that file
-//! (`--image-env`) before it enters the Sandbox and sets the result on the
-//! command alone: the image's variables never reach the helper's own
-//! process, which runs as root on the machine (an image's `LD_PRELOAD` or
-//! `LD_LIBRARY_PATH` would otherwise act there).
+//! (`--image-env`) and the caller's encoded environment (`--caller-env`)
+//! before it enters the Sandbox and sets the result on the command alone:
+//! neither the image's nor the caller's variables ever reach the helper's own
+//! process, which runs as root on the machine (an image's or caller's
+//! `LD_PRELOAD` or `LD_LIBRARY_PATH` would otherwise act there).
 //!
 //! [`compose`] decides the order; a later entry of a name replaces an
 //! earlier one in place:

@@ -2233,3 +2233,64 @@ fn slow_sink_drains_all_closed_output_without_reporting_output_held() {
     sandbox.delete().unwrap();
     assert!(!sandbox_group.exists());
 }
+
+/// Caller dynamic linker variables (`LD_DEBUG=libs`, etc.) travel out of band
+/// to the helper and apply only to the sandboxed command after `setns` and
+/// privilege drop, never to `layerfs-sandbox-helper` itself.
+#[test]
+fn caller_ld_debug_does_not_act_on_the_sandbox_helper() {
+    if let Some(reason) = namespaces_available() {
+        eprintln!("SKIPPED namespaces caller env isolation: {reason}");
+        return;
+    }
+    let fixture = Fixture::new("caller-env-oob");
+    let provider = fixture.provider().unwrap();
+    let mut sandbox = fixture.launch(&provider, "sandbox-1").unwrap();
+    let sandbox_group = Path::new("/sys/fs/cgroup/layerfs").join(sandbox.identity().as_str());
+    let config_dir = fixture.directory("sandbox-1").join("config");
+
+    let (code, out, err) = run(
+        &sandbox,
+        &["/bin/sh", "-c", "echo \"LD_DEBUG=$LD_DEBUG\""],
+        &["LD_DEBUG=libs"],
+    );
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.trim(), "LD_DEBUG=libs");
+    assert!(
+        !err.contains("layerfs-sandbox-helper"),
+        "LD_DEBUG=libs leaked into layerfs-sandbox-helper envp:\n{err}"
+    );
+    let leftover: Vec<_> = fs::read_dir(&config_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("caller-env-")
+        })
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "temporary caller-env files left behind: {leftover:?}"
+    );
+
+    // fallback path without config/image.env (older Sandbox): caller env still
+    // applies out of band after env_clear without leaking to the helper
+    fs::remove_file(config_dir.join("image.env")).unwrap();
+    let (code, out, err) = run(
+        &sandbox,
+        &["/bin/sh", "-c", "echo \"LD_DEBUG=$LD_DEBUG CUSTOM=$CUSTOM\""],
+        &["LD_DEBUG=libs", "CUSTOM=ok"],
+    );
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(out.trim(), "LD_DEBUG=libs CUSTOM=ok");
+    assert!(
+        !err.contains("layerfs-sandbox-helper"),
+        "LD_DEBUG=libs leaked into layerfs-sandbox-helper envp without image.env:\n{err}"
+    );
+
+    sandbox.stop(5).unwrap();
+    sandbox.delete().unwrap();
+    assert!(!sandbox_group.exists());
+}
