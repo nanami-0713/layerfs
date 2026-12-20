@@ -261,6 +261,133 @@ fn a_path_that_is_not_plain_and_relative_is_refused() {
 }
 
 #[test]
+fn malicious_whiteout_names_are_refused_and_keep_parent_cache_intact() {
+    let scratch = Scratch::new("whiteout-escape");
+    fs::create_dir_all(&scratch.cache).unwrap();
+    let canary = scratch.cache.join("sibling-canary.txt");
+    fs::write(&canary, b"keep me\n").unwrap();
+
+    // Cases tested against both docker-archive (`ensure`) and flat tar (`ensure_flat`):
+    // `.wh...` -> `..`, `.wh..` -> `.`, `.wh.` -> ``, and nested `subdir/.wh...`
+    // both with and without an existing `subdir/`.
+    let cases = [
+        (
+            "parent-dotdot",
+            Tar::new().file(".wh...", 0o644, b"").finish(),
+        ),
+        ("current-dot", Tar::new().file(".wh..", 0o644, b"").finish()),
+        ("empty", Tar::new().file(".wh.", 0o644, b"").finish()),
+        (
+            "nested-existing-parent-dotdot",
+            Tar::new()
+                .directory("subdir/", 0o755)
+                .file("subdir/kept", 0o644, b"ok\n")
+                .file("subdir/.wh...", 0o644, b"")
+                .finish(),
+        ),
+        (
+            "nested-missing-parent-dotdot",
+            Tar::new().file("subdir/.wh...", 0o644, b"").finish(),
+        ),
+        (
+            "nested-existing-current-dot",
+            Tar::new()
+                .directory("subdir/", 0o755)
+                .file("subdir/.wh..", 0o644, b"")
+                .finish(),
+        ),
+    ];
+
+    for (name, layer) in cases {
+        let docker_path = archive(
+            &scratch.base,
+            &format!("docker-{name}"),
+            DIGEST,
+            vec![layer.clone()],
+        );
+        let error = rootfs::ensure(&docker_path, &image(DIGEST), &scratch.cache).unwrap_err();
+        assert!(
+            format!("{error}").contains("whiteout name"),
+            "ensure {name}: {error}"
+        );
+        assert!(
+            canary.exists() && fs::read(&canary).unwrap() == b"keep me\n",
+            "ensure {name} modified or deleted sibling canary"
+        );
+        assert!(
+            !unpacked_at(&scratch.cache, DIGEST).exists(),
+            "ensure {name}"
+        );
+
+        let flat_path = scratch.base.join(format!("flat-{name}.tar"));
+        fs::write(&flat_path, &layer).unwrap();
+        let error = rootfs::ensure_flat(&flat_path, &image(DIGEST), &scratch.cache).unwrap_err();
+        assert!(
+            format!("{error}").contains("whiteout name"),
+            "ensure_flat {name}: {error}"
+        );
+        assert!(
+            canary.exists() && fs::read(&canary).unwrap() == b"keep me\n",
+            "ensure_flat {name} modified or deleted sibling canary"
+        );
+        assert!(
+            !unpacked_at(&scratch.cache, DIGEST).exists(),
+            "ensure_flat {name}"
+        );
+    }
+    assert_eq!(temporaries(&scratch.cache).len(), 0);
+}
+
+#[test]
+fn image_artifact_publish_refuses_dotdot_whiteout_with_invalid_input() {
+    use layerfs_protocol::sdk::SdkValue;
+    use sha2::{Digest, Sha256};
+
+    let scratch = Scratch::new("artifact-whiteout");
+    let images_dir = scratch.base.join("images");
+    fs::create_dir_all(&images_dir).unwrap();
+    let canary = images_dir.join("sibling-canary.txt");
+    fs::write(&canary, b"do not delete\n").unwrap();
+
+    let tar = Tar::new().file(".wh...", 0o644, b"").finish();
+    let sha256 = layerfs_protocol::sdk::hex(&Sha256::digest(&tar));
+
+    layerfs_sandbox::image::cache::in_worker(
+        &scratch.base,
+        &SdkValue::map([
+            ("step", SdkValue::text("write")),
+            ("id", SdkValue::text(DIGEST)),
+            ("offset", SdkValue::Int(0)),
+            ("bytes", SdkValue::Bytes(tar.clone())),
+        ]),
+    )
+    .unwrap();
+
+    let refusal = layerfs_sandbox::image::cache::in_worker(
+        &scratch.base,
+        &SdkValue::map([
+            ("step", SdkValue::text("publish")),
+            ("id", SdkValue::text(DIGEST)),
+            ("size", SdkValue::Int(tar.len() as i64)),
+            ("sha256", SdkValue::text(&sha256)),
+        ]),
+    )
+    .unwrap_err();
+
+    assert_eq!(refusal.code, "InvalidInput");
+    assert!(
+        refusal.message.contains("whiteout name"),
+        "unexpected refusal message: {}",
+        refusal.message
+    );
+    assert!(
+        canary.exists() && fs::read(&canary).unwrap() == b"do not delete\n",
+        "sibling-canary.txt was deleted or modified"
+    );
+    assert!(!unpacked_at(&images_dir, DIGEST).exists());
+}
+
+#[test]
 fn a_debian_layers_root_entry_and_long_absolute_link_unpack() {
     // what the Sandbox image's Debian base layer holds (#527 platform pass):
     // an entry for `./`, the root itself, and a symbolic link whose absolute,
