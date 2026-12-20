@@ -243,10 +243,11 @@ pub struct Asked {
     /// the Store it runs on. Every other call runs on its Sandbox's
     /// daemons' Stores.
     pub project: Option<String>,
-    /// The project a folder-scoped Workspace call's Workspace must be of,
-    /// `<store>/<project>` (records layout 4, D4): a worker, which keeps
-    /// that Workspace's record, checks it before any effect ([`in_worker`]).
-    pub scope: Option<String>,
+    /// The project and Branch namespace a folder-scoped Workspace call's
+    /// Workspace must belong to (records layout 4, D4): a worker, which
+    /// keeps that Workspace's record, checks it before any effect
+    /// ([`in_worker`]).
+    pub scope: Option<super::WorkspaceScope>,
 }
 
 impl From<Call> for Asked {
@@ -655,18 +656,38 @@ fn host_op(
 }
 
 /// Whether the Workspace `call` names in Sandbox `sandbox` under `root` is
-/// of project `scope` (`<store>/<project>`), as its record says: refused
-/// `out of scope: workspace` otherwise, a Workspace with no record here
+/// of project `scope.project` (`<store>/<project>`) and Branch namespace
+/// `<branch>.`, as its record says: refused `out of scope: workspace`
+/// otherwise, a Workspace with no record here or a missing Branch namespace
 /// included.
-fn in_scope(root: &Path, sandbox: Option<&str>, call: &Call, scope: &str) -> Result<()> {
+fn in_scope(
+    root: &Path,
+    sandbox: Option<&str>,
+    call: &Call,
+    scope: &super::WorkspaceScope,
+) -> Result<()> {
     let out = || refused("InvalidInput", "out of scope: workspace");
+    let Some(branch) = scope.branch.as_deref().filter(|b| !b.is_empty()) else {
+        return Err(out());
+    };
+    if scope.project.is_empty() {
+        return Err(out());
+    }
     let (Some(sandbox), Some(path)) = (sandbox, call.path()) else {
         return Err(out());
     };
     let name = layerfs_home::names::SandboxName::parse(sandbox)?;
     let directory = paths::sandbox_dir(root, &name);
     match crate::record::discovery::workspace_at(&directory, path)? {
-        Some(found) if found.qualified().as_deref() == Some(scope) => Ok(()),
+        Some(found)
+            if found.qualified().as_deref() == Some(scope.project.as_str())
+                && found.branch().is_some_and(|b| {
+                    b.strip_prefix(branch)
+                        .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
+                }) =>
+        {
+            Ok(())
+        }
         _ => Err(out()),
     }
 }
@@ -700,7 +721,7 @@ pub fn in_worker(
     } = sent;
     // a folder-scoped call's Workspace is checked here, where its record
     // is, before anything is written or asked (D4)
-    if let Some(scope) = scope.as_deref() {
+    if let Some(scope) = scope.as_ref() {
         in_scope(root, sandbox.as_deref(), &call, scope)?;
     }
     let op = call.op();

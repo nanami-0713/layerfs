@@ -99,14 +99,17 @@ inputs, an optional Commit last. A shell option is the name with `-` for `_`.
                 anything else (branch.remove, workspace.list, every
                 home, project, sandbox, machine, store and backup
                 call)                   --> out of scope: <family.call>
- Scope::apply   workspace exec/commit/unmount/status/cancel also carry
-                the hidden argument in_project (the scope's project)
+ Scope::apply   workspace exec/commit/unmount/status/changes/cancel
+                require scope.branch (else out of scope: branch) and carry
+                the hidden arguments in_project (the scope's project) and
+                in_branch (the scope's Branch namespace)
  Scope::owns    workspace.*: the Workspace's record names the scope's
-                project, else out of scope: workspace (an unknown
-                Sandbox: out of scope: sandbox). With no record here, in
-                a Sandbox on a machine other than the host that runs a
-                daemon of the scope's Store, it is admitted; the worker
-                that keeps the record checks in_project before any effect
+                project and a Branch in `<branch>.`, else out of scope:
+                workspace (an unknown Sandbox: out of scope: sandbox). With
+                no record here, in a Sandbox on a machine other than the
+                host that runs a daemon of the scope's Store, it is
+                admitted; the worker that keeps the record checks both
+                in_project and in_branch before any effect
 ```
 
 A reference that is a 66-character lowercase hex id stays as given (a Commit

@@ -10,4 +10,4 @@ mod held;
 pub mod send;
 
 pub use call::{Call, Deploy, Host, Message, Op, Started, StoreUrl, OPS};
-pub use frame::{decode, encode, Sent};
+pub use frame::{decode, encode, Sent, WorkspaceScope};
