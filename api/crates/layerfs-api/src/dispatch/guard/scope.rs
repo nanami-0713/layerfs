@@ -42,6 +42,9 @@ pub enum Rule {
     /// arguments is beneath the folder, and its Branch and Commit
     /// references are composed.
     File(&'static [&'static str]),
+    /// `file.cp`: a `file` call whose `path` and `to` are beneath the folder,
+    /// and whose optional `from` names a Branch of the scope's namespace.
+    FileCopy,
     /// `file.apply`: a `file` call whose paths are in its `changes`.
     FileChanges,
     /// The Branches of the scope's namespace.
@@ -212,10 +215,11 @@ impl Scope {
         match call.scope {
             Rule::History => return Err(out("history")),
             Rule::Outside => return Err(out(&call.name())),
-            Rule::File(_) | Rule::FileChanges => {
+            Rule::File(_) | Rule::FileCopy | Rule::FileChanges => {
                 bound(&args)?;
-                let paths = match call.scope {
+                let paths: &[&str] = match call.scope {
                     Rule::File(paths) => paths,
+                    Rule::FileCopy => &["path", "to"],
                     _ => &[],
                 };
                 let extra = match args.get("paths").filter(|_| paths.contains(&"paths")) {
@@ -246,6 +250,16 @@ impl Scope {
                         return Err(out("path"));
                     }
                 }
+                if call.scope == Rule::FileCopy {
+                    match args.get("from") {
+                        None | Some(SdkValue::Null) => {}
+                        Some(SdkValue::Text(given)) => {
+                            let composed = self.compose(given)?;
+                            set(&mut args, "from", composed);
+                        }
+                        Some(_) => return Err(out("branch")),
+                    }
+                }
                 if call.scope == Rule::FileChanges {
                     if let Some(patch) = args.get_text("changes") {
                         let changes =
@@ -255,15 +269,40 @@ impl Scope {
                     let Some(SdkValue::List(changes)) = args.get("changes") else {
                         return Err(out("path"));
                     };
+                    let mut rewritten = Vec::with_capacity(changes.len());
                     for change in changes {
-                        for field in ["path", "from", "to"] {
+                        let is_cp = change.get_text("op") == Some("cp");
+                        let path_fields: &[&str] = if is_cp {
+                            &["path", "to"]
+                        } else {
+                            &["path", "from", "to"]
+                        };
+                        for field in path_fields {
                             if let Some(path) = change.get_text(field) {
                                 if !self.inside(path) {
                                     return Err(out("path"));
                                 }
                             }
                         }
+                        if is_cp {
+                            if change.get("at").is_some_and(|v| *v != SdkValue::Null) {
+                                return Err(out("branch"));
+                            }
+                            let change = match change.get("from") {
+                                None | Some(SdkValue::Null) => change.clone(),
+                                Some(SdkValue::Text(given)) => with_field(
+                                    change.clone(),
+                                    "from",
+                                    SdkValue::Text(self.compose(given)?),
+                                ),
+                                Some(_) => return Err(out("branch")),
+                            };
+                            rewritten.push(change);
+                        } else {
+                            rewritten.push(change.clone());
+                        }
                     }
+                    args = with_field(args, "changes", SdkValue::List(rewritten));
                 }
                 if self.folder != "/" {
                     set(&mut args, FILE_PARENT_FLOOR, self.folder.clone());
