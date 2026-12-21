@@ -2,17 +2,17 @@
 """Owned local Phase 7 PostgreSQL/MinIO development services; never a benchmark."""
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
-from pathlib import Path
 import secrets
 import shlex
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,9 @@ VOLUMES = {"postgres": "layerfs-phase7-postgres", "minio": "layerfs-phase7-minio
 
 
 def docker(*args, input_text=None, check=True):
-    result = subprocess.run(["docker", *args], input=input_text, text=True, capture_output=True, timeout=60)
+    result = subprocess.run(
+        ["docker", *args], input=input_text, text=True, capture_output=True, timeout=60, check=False
+    )
     if check and result.returncode:
         raise RuntimeError(f"docker {args[0]} failed: {result.stderr.strip()}")
     return result
@@ -112,7 +114,7 @@ def fresh_settings():
 
 def signed_bucket_request(environment, now=None):
     """Only the development bucket bootstrap; product requests live in layerfs-s3."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     date = now.strftime("%Y%m%d")
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     endpoint = environment["LAYERFS_S3_ENDPOINT"]

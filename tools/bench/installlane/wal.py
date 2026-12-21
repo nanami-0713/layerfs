@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import statistics
 import threading
 import time
@@ -34,9 +35,7 @@ import time
 MIB = 1 << 20
 
 
-def connect(path: str) -> "sqlite3.Connection":
-    import sqlite3
-
+def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=60.0, isolation_level=None)
     conn.execute("PRAGMA busy_timeout=60000")
     # The sealed Store cannot be checkpointed while the build holds its read
@@ -63,8 +62,6 @@ def reset(path: str) -> None:
 
 
 def _seed(path: str, seed_mb: int) -> None:
-    import sqlite3
-
     conn = connect(path)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
@@ -77,8 +74,6 @@ def _seed(path: str, seed_mb: int) -> None:
 
 
 def _writer(path, stop, deadline, latencies, errors, committed, cap_mb, stalls, salt):
-    import sqlite3
-
     conn = connect(path)
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA cache_size=-65536")
@@ -162,7 +157,7 @@ def probe(
     started_at = time.monotonic()
     deadline = started_at + seconds
 
-    def open_keeper() -> "sqlite3.Connection":
+    def open_keeper() -> sqlite3.Connection:
         conn = connect(path)
         conn.execute("SELECT count(*) FROM t").fetchone()  # open the pager
         return conn

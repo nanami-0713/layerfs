@@ -328,7 +328,7 @@ class PlanTests(unittest.TestCase):
         self.assertIn("awaiting-approval", self.plan(item(body), comments=[other])["add"])
 
     def test_the_scheduled_run_takes_pull_requests_updated_within_the_window(self):
-        now = triage.datetime(2026, 12, 13, 12, 0, tzinfo=triage.timezone.utc)
+        now = triage.datetime(2026, 12, 13, 12, 0, tzinfo=triage.UTC)
         pulls = [
             {"number": 1, "updated_at": "2026-12-13T11:59:00Z"},
             {"number": 2, "updated_at": "2026-12-13T11:00:00Z"},

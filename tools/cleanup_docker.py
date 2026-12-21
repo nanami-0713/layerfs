@@ -3,12 +3,12 @@
 import gzip
 import hashlib
 import json
-from pathlib import Path
-import subprocess
 import shutil
+import subprocess
+from pathlib import Path
 
-from cleanup_state import Refused, host_bind_path, overlaps, run
 from cleanup_archive import archive
+from cleanup_state import Refused, host_bind_path, overlaps, run
 
 
 def inspect(name):
@@ -105,7 +105,11 @@ def retire(action, scope, output, pass_id, record_event, repo=None):
     log = dest / "logs.txt"
     with log.open("xb") as stream:
         run_logs = subprocess.run(
-            ["docker", "logs", "--timestamps", info["Id"]], stdout=stream, stderr=subprocess.STDOUT, timeout=115
+            ["docker", "logs", "--timestamps", info["Id"]],
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            timeout=115,
+            check=False,
         )
     if run_logs.returncode:
         raise Refused("Container log capture failed; container and recovery image retained")

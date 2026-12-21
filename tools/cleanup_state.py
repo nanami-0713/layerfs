@@ -3,11 +3,15 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
+from pathlib import Path
+
+MOUNTINFO = Path("/proc/self/mountinfo")
+_MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 
 class Refused(RuntimeError):
@@ -16,7 +20,7 @@ class Refused(RuntimeError):
 
 def run(args, data=None, env=None, allowed=(0,), timeout=115):
     try:
-        result = subprocess.run(args, input=data, capture_output=True, env=env, timeout=timeout)
+        result = subprocess.run(args, input=data, capture_output=True, env=env, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as error:
         raise Refused(f"Command exceeded {timeout} seconds; no retry: {args!r}") from error
     if result.returncode not in allowed:
@@ -53,11 +57,33 @@ def host_bind_path(raw):
     return Path(raw).resolve()
 
 
+def _nested_mounts(root):
+    """Return Linux mount points strictly beneath `root`, or empty if unavailable."""
+    if sys.platform != "linux":
+        return set()
+    try:
+        content = MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return set()
+    mounts = set()
+    for line in content.splitlines():
+        parts = line.split(" ")
+        if len(parts) < 5:
+            continue
+        raw_mount = _MOUNTINFO_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), parts[4])
+        mount_path = Path(raw_mount)
+        if mount_path != root and root in mount_path.parents:
+            mounts.add(mount_path)
+    return mounts
+
+
 def inventory(path):
     """Metadata snapshot; archive verification adds raw content hashes later."""
     path = Path(path)
     rows = []
     root_device = path.lstat().st_dev
+    root_resolved = path.resolve()
+    nested_mounts = _nested_mounts(root_resolved)
 
     def visit(item):
         info = item.lstat()
@@ -66,8 +92,11 @@ def inventory(path):
             raise Refused(f"Unsupported newline in path: {item!r}")
         if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
             raise Refused(f"Special file is not disposable: {item}")
-        if info.st_dev != root_device:
-            raise Refused(f"Nested filesystem: {item}")
+        if item != path:
+            if stat.S_ISDIR(info.st_mode) and info.st_dev != root_device:
+                raise Refused(f"Nested filesystem: {item}")
+            if nested_mounts and (root_resolved / item.relative_to(path)) in nested_mounts:
+                raise Refused(f"Nested filesystem: {item}")
         rows.append(
             {
                 "path": relative,

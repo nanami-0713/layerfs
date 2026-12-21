@@ -287,7 +287,7 @@ def build(source: str, target: str, marked: dict) -> dict:
 
 def targets_visited(path: str) -> set[bytes]:
     conn = connect(path)
-    visited = set(row[0] for row in conn.execute("SELECT object_id FROM object_location"))
+    visited = {row[0] for row in conn.execute("SELECT object_id FROM object_location")}
     conn.close()
     return visited
 
@@ -415,8 +415,8 @@ def verify(source: str, target: str, fence_serial: int | None = None) -> dict:
     src.close()
 
     out = connect(target)
-    target_visited = set(row[0] for row in out.execute("SELECT object_id FROM object_location"))
-    target_packs = set(row[0] for row in out.execute("SELECT pack_id FROM pack"))
+    target_visited = {row[0] for row in out.execute("SELECT object_id FROM object_location")}
+    target_packs = {row[0] for row in out.execute("SELECT pack_id FROM pack")}
     out.close()
     missing = source_visited - target_visited
     extra = target_visited - source_visited

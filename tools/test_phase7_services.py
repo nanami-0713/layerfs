@@ -1,14 +1,13 @@
 """Development-tool contracts; no product or live service work in unit tests."""
 
-from datetime import datetime, timezone
 import json
-from pathlib import Path
-import re
 import subprocess
-from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch, MagicMock
+from datetime import UTC, datetime
 from http.client import RemoteDisconnected
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
 
 import phase7_services as services
 
@@ -28,9 +27,11 @@ class Phase7ServicesTests(unittest.TestCase):
         with patch.object(services, "docker", return_value=network):
             self.assertIsNone(services.inspect("network", "layerfs-phase7-cluster1"))
         unavailable = subprocess.CompletedProcess([], 1, "", "Cannot connect to the Docker daemon")
-        with patch.object(services, "docker", return_value=unavailable):
-            with self.assertRaisesRegex(RuntimeError, "cannot inspect"):
-                services.inspect("container", "layerfs-postgres")
+        with (
+            patch.object(services, "docker", return_value=unavailable),
+            self.assertRaisesRegex(RuntimeError, "cannot inspect"),
+        ):
+            services.inspect("container", "layerfs-postgres")
 
     def test_foreign_resource_is_refused_before_any_removal(self):
         foreign = {"Config": {"Labels": {services.OWNER_LABEL: "/another/worktree"}}}
@@ -65,7 +66,7 @@ class Phase7ServicesTests(unittest.TestCase):
 
     def test_bucket_signature_has_the_declared_body_and_date(self):
         environment = services.fresh_settings()["environment"]
-        request = services.signed_bucket_request(environment, datetime(2026, 10, 3, 12, 0, tzinfo=timezone.utc))
+        request = services.signed_bucket_request(environment, datetime(2026, 10, 3, 12, 0, tzinfo=UTC))
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(request.method, "PUT")
         self.assertEqual(request.full_url, "http://127.0.0.1:9000/layerfs")

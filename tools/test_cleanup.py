@@ -6,16 +6,18 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import cleanup
 from cleanup_discover import discover
-from cleanup_docker import guard as guard_container, identity as container_identity, retire, same as same_container
-from cleanup_archive import archive
+from cleanup_docker import guard as guard_container
+from cleanup_docker import identity as container_identity
+from cleanup_docker import retire
+from cleanup_docker import same as same_container
 from cleanup_state import Refused, ensure_idle, ensure_volume_idle, git, inventory, same_volume
 
 
@@ -67,7 +69,8 @@ class CleanupTests(unittest.TestCase):
         (source / "empty").mkdir()
         result = self.apply(self.action(source))
         self.assertFalse(source.exists())
-        manifest = json.loads(gzip.open(result["manifest"], "rb").read())
+        with gzip.open(result["manifest"], "rb") as stream:
+            manifest = json.loads(stream.read())
         self.assertIn("empty", [r["path"] for r in manifest["rows"]])
         self.assertEqual(self.git("show", result["tree"] + ":file with space"), b"a\r\nb\0c")
         self.assertEqual(self.git("show", result["tree"] + ":link"), b"file with space")
@@ -116,18 +119,17 @@ class CleanupTests(unittest.TestCase):
         with (
             patch.object(cleanup, "docker_state", return_value=[]),
             patch.object(cleanup, "open_files", return_value=[]),
+            self.assertRaises(Refused),
         ):
-            with self.assertRaises(Refused):
-                cleanup.apply_action(self.repo, self.output, {"scope": {}, "pass_id": "fixture"}, action)
+            cleanup.apply_action(self.repo, self.output, {"scope": {}, "pass_id": "fixture"}, action)
         self.assertEqual(file.read_text(), "after")
 
     def test_archive_verification_failure_never_deletes(self):
         source = self.root / "copy"
         source.mkdir()
         (source / "file").write_text("keep")
-        with patch.object(cleanup, "archive", side_effect=Refused("verification failed")):
-            with self.assertRaises(Refused):
-                self.apply(self.action(source))
+        with patch.object(cleanup, "archive", side_effect=Refused("verification failed")), self.assertRaises(Refused):
+            self.apply(self.action(source))
         self.assertEqual((source / "file").read_text(), "keep")
 
     def test_cargo_removal_preserves_direct_binary_and_helpers(self):
@@ -183,9 +185,9 @@ class CleanupTests(unittest.TestCase):
         with (
             patch.object(cleanup, "docker_state", return_value=[]),
             patch.object(cleanup, "open_files", return_value=[]),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(cleanup.make_plan(args), 0)
+            self.assertEqual(cleanup.make_plan(args), 0)
         plan = json.loads((Path(args.out) / "plan.json").read_text())
         self.assertEqual(plan["actions"], [])
         self.assertTrue((self.repo / "tracked").exists())
@@ -193,9 +195,11 @@ class CleanupTests(unittest.TestCase):
     def test_low_disk_threshold_uses_decimal_gb(self):
         args = type("Args", (), {"repo": str(self.repo), "min_free_gb": 100, "reclaim_gb": 300})()
         for available, expected in [(99_999_999_999, 2), (100_000_000_000, 0)]:
-            with patch.object(cleanup, "free_space", return_value={"free_bytes": available}):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(cleanup.check_space(args), expected)
+            with (
+                patch.object(cleanup, "free_space", return_value={"free_bytes": available}),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(cleanup.check_space(args), expected)
         self.assertEqual(cleanup.byte_target(300), 300_000_000_000)
 
     def test_recovery_shortfall_returns_two_and_reports_actual_delta(self):
@@ -212,9 +216,11 @@ class CleanupTests(unittest.TestCase):
         path = self.output / "plan.json"
         path.write_text(json.dumps(plan))
         args = type("Args", (), {"plan": str(path)})()
-        with patch.object(cleanup, "free_space", side_effect=[{"free_bytes": 10}, {"free_bytes": 20}]):
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(cleanup.apply_plan(args), 2)
+        with (
+            patch.object(cleanup, "free_space", side_effect=[{"free_bytes": 10}, {"free_bytes": 20}]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cleanup.apply_plan(args), 2)
         report = json.loads((self.output / "report.json").read_text())
         self.assertEqual(report["net_free_bytes_change"], 10)
         self.assertFalse(report["reclaim_target_met"])
@@ -231,11 +237,11 @@ class CleanupTests(unittest.TestCase):
         with (
             patch.object(cleanup, "docker_state", return_value=[]),
             patch.object(cleanup, "volume_identity", return_value={"CreatedAt": "new"}),
+            patch.object(cleanup, "run") as operation,
         ):
-            with patch.object(cleanup, "run") as operation:
-                with self.assertRaises(Refused):
-                    cleanup.apply_action(self.repo, self.output, {"scope": {}}, action)
-                operation.assert_not_called()
+            with self.assertRaises(Refused):
+                cleanup.apply_action(self.repo, self.output, {"scope": {}}, action)
+            operation.assert_not_called()
 
     def test_no_space_target_does_not_fail_for_concurrent_writes(self):
         plan = {
@@ -251,9 +257,11 @@ class CleanupTests(unittest.TestCase):
         path = self.output / "plan.json"
         path.write_text(json.dumps(plan))
         args = type("Args", (), {"plan": str(path)})()
-        with patch.object(cleanup, "free_space", side_effect=[{"free_bytes": 20}, {"free_bytes": 10}]):
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(cleanup.apply_plan(args), 0)
+        with (
+            patch.object(cleanup, "free_space", side_effect=[{"free_bytes": 20}, {"free_bytes": 10}]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cleanup.apply_plan(args), 0)
 
     def test_discovery_keeps_unrelated_and_running_containers(self):
         def container(name, running, mounts):
@@ -444,7 +452,8 @@ class CleanupTests(unittest.TestCase):
         else:
             self.skipTest("No extended attribute support")
         result = self.apply(self.action(source))
-        manifest = json.loads(gzip.open(result["manifest"], "rb").read())
+        with gzip.open(result["manifest"], "rb") as stream:
+            manifest = json.loads(stream.read())
         import base64
 
         row = next(row for row in manifest["rows"] if row["path"] == "file")
@@ -475,7 +484,8 @@ class CleanupTests(unittest.TestCase):
             (source / str(index)).write_text(str(index))
         with patch("cleanup_archive.HASH_BATCH_BYTES", 8192):
             result = self.apply(self.action(source))
-        manifest = json.loads(gzip.open(result["manifest"], "rb").read())
+        with gzip.open(result["manifest"], "rb") as stream:
+            manifest = json.loads(stream.read())
         self.assertEqual(sum(row.get("target") is None and row["path"] != "." for row in manifest["rows"]), 4097)
         self.assertEqual(self.git("show", result["tree"] + ":0"), b"0")
         self.assertEqual(self.git("show", result["tree"] + ":4096"), b"4096")
@@ -533,9 +543,9 @@ class CleanupTests(unittest.TestCase):
         with (
             patch.object(cleanup, "docker_state", return_value=[]),
             patch.object(cleanup, "open_files", return_value=[]),
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(cleanup.apply_plan(args), 0)
+            self.assertEqual(cleanup.apply_plan(args), 0)
         report = json.loads((self.output / "report.json").read_text())
         self.assertEqual(len(report["results"]), 2)
         for row in report["results"]:
@@ -594,14 +604,15 @@ class CleanupTests(unittest.TestCase):
             helper.assert_not_called()
 
     def test_nested_cargo_target_mount_stays_inside_selected_directory(self):
-        import cleanup_volume_cache
         from types import SimpleNamespace
+
+        import cleanup_volume_cache
 
         for mode in ("plan", "apply"):
             calls = []
 
-            def run(args, **kwargs):
-                calls.append(args)
+            def run(args, _calls=calls, **kwargs):
+                _calls.append(args)
                 data = (
                     b'[{"State":{"Running":false,"ExitCode":0}}]'
                     if args[1] == "inspect"
@@ -640,6 +651,134 @@ class CleanupTests(unittest.TestCase):
                 with self.assertRaisesRegex(Refused, "one literal directory name"):
                     cleanup_volume_cache.helper("cache", "image", self.output, "plan", target_subdir=path)
             run.assert_not_called()
+
+    def test_inventory_accepts_overlayfs_file_device_difference(self):
+        source = self.root / "overlay"
+        sub = source / "sub"
+        sub.mkdir(parents=True)
+        regular = sub / "file.txt"
+        regular.write_text("payload")
+        link = source / "link"
+        link.symlink_to("sub/file.txt")
+
+        real_lstat = Path.lstat
+        root_dev = source.lstat().st_dev
+
+        from types import SimpleNamespace
+
+        def with_device(info, device):
+            return SimpleNamespace(
+                st_mode=info.st_mode,
+                st_size=info.st_size,
+                st_mtime_ns=info.st_mtime_ns,
+                st_ctime_ns=info.st_ctime_ns,
+                st_ino=info.st_ino,
+                st_dev=device,
+                st_uid=info.st_uid,
+                st_gid=info.st_gid,
+                st_blocks=info.st_blocks,
+            )
+
+        def fake_lstat(path_obj):
+            info = real_lstat(path_obj)
+            if path_obj in (regular, link):
+                return with_device(info, root_dev + 1)
+            return info
+
+        with patch.object(Path, "lstat", fake_lstat):
+            rows, summary = inventory(source)
+
+        paths = {row["path"] for row in rows}
+        self.assertEqual(paths, {".", "sub", "sub/file.txt", "link"})
+        self.assertEqual(summary["files"], 4)
+
+    def test_inventory_rejects_nested_directory_mount(self):
+        from types import SimpleNamespace
+
+        source = self.root / "tree"
+        nested = source / "mounted-dir"
+        nested.mkdir(parents=True)
+
+        real_lstat = Path.lstat
+        root_dev = source.lstat().st_dev
+
+        def fake_lstat(path_obj):
+            info = real_lstat(path_obj)
+            if path_obj == nested:
+                return SimpleNamespace(
+                    st_mode=info.st_mode,
+                    st_size=info.st_size,
+                    st_mtime_ns=info.st_mtime_ns,
+                    st_ctime_ns=info.st_ctime_ns,
+                    st_ino=info.st_ino,
+                    st_dev=root_dev + 1,
+                    st_uid=info.st_uid,
+                    st_gid=info.st_gid,
+                    st_blocks=info.st_blocks,
+                )
+            return info
+
+        with (
+            patch.object(Path, "lstat", fake_lstat),
+            self.assertRaisesRegex(Refused, "Nested filesystem"),
+        ):
+            inventory(source)
+
+    def test_inventory_rejects_linux_mountinfo_bind_mounts(self):
+        import cleanup_state
+
+        source = self.root / "bind-root"
+        nested_dir = source / "sub"
+        nested_dir.mkdir(parents=True)
+        nested_file = source / "bound file.txt"
+        nested_file.write_text("bound")
+        mountinfo = self.root / "mountinfo"
+
+        # A mount on the root directory itself is not a nested mount.
+        mountinfo.write_text(f"29 1 0:23 / {source.resolve()} rw - overlay overlay rw\n")
+        with (
+            patch.object(cleanup_state, "MOUNTINFO", mountinfo),
+            patch.object(cleanup_state.sys, "platform", "linux"),
+        ):
+            rows, _ = inventory(source)
+        self.assertEqual({row["path"] for row in rows}, {".", "sub", "bound file.txt"})
+
+        # A bind-mounted file (with octal-escaped space) is refused.
+        escaped_file = str(nested_file.resolve()).replace(" ", "\\040")
+        mountinfo.write_text(
+            f"29 1 0:23 / {source.resolve()} rw - overlay overlay rw\n"
+            f"30 29 0:24 /src {escaped_file} rw - ext4 /dev/vda rw\n"
+        )
+        with (
+            patch.object(cleanup_state, "MOUNTINFO", mountinfo),
+            patch.object(cleanup_state.sys, "platform", "linux"),
+            self.assertRaisesRegex(Refused, "Nested filesystem"),
+        ):
+            inventory(source)
+
+        # A bind-mounted subdirectory (even on the same device) is refused.
+        mountinfo.write_text(f"31 29 0:23 /sub {nested_dir.resolve()} rw - ext4 /dev/vda rw\n")
+        with (
+            patch.object(cleanup_state, "MOUNTINFO", mountinfo),
+            patch.object(cleanup_state.sys, "platform", "linux"),
+            self.assertRaisesRegex(Refused, "Nested filesystem"),
+        ):
+            inventory(source)
+
+    def test_inventory_falls_back_when_mountinfo_unavailable(self):
+        import cleanup_state
+
+        source = self.root / "fallback"
+        source.mkdir()
+        (source / "file.txt").write_text("ok")
+        missing = self.root / "no-such-mountinfo"
+
+        with (
+            patch.object(cleanup_state, "MOUNTINFO", missing),
+            patch.object(cleanup_state.sys, "platform", "linux"),
+        ):
+            rows, _ = inventory(source)
+        self.assertEqual({row["path"] for row in rows}, {".", "file.txt"})
 
 
 if __name__ == "__main__":

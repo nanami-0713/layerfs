@@ -6,9 +6,8 @@ import json
 import os
 import stat
 
-from cleanup_state import Refused, git, inventory
 from cleanup_attrs import attributes
-
+from cleanup_state import Refused, git, inventory
 
 HASH_BATCH_BYTES = 256 * 1024 * 1024
 
