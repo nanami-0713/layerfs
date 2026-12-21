@@ -135,6 +135,7 @@ impl Kernel {
                     )
                     .and_then(|victim| {
                         let file = table.files.remove(&victim)?;
+                        table.clear_collect_backoff();
                         table.retire_file(victim, file)
                     })
                 } else {
@@ -195,6 +196,7 @@ impl Kernel {
                     break;
                 };
                 if let Some(entry) = table.directories.remove(&oldest) {
+                    table.clear_collect_backoff();
                     evicted.push((entry.0, oldest));
                 }
             }
@@ -482,6 +484,9 @@ impl Kernel {
                     ready
                 })
                 .collect();
+            if !selected.is_empty() {
+                table.clear_collect_backoff();
+            }
             (selected.len(), closing, pending)
         };
         for (serial, handle) in closing {
@@ -514,6 +519,9 @@ impl Kernel {
             // Names keep their cookies: the client's cached blocks of
             // unchanged directories still carry them, and each resumes after
             // its name on a fresh descriptor.
+            if !table.directories.is_empty() {
+                table.clear_collect_backoff();
+            }
             std::mem::take(&mut table.directories)
                 .into_iter()
                 .map(|(handle, (serial, _))| (serial, handle))

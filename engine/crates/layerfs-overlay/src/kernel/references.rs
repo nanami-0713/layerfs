@@ -274,6 +274,52 @@ impl Overlay {
             Ok(())
         })
     }
+    /// Exact no-reply kernel decrement for a batch of `(serial, count)` pairs
+    /// in one `atomic_cleanup` transaction. A serial whose lookup row is
+    /// already gone (`Stale`) is skipped without aborting valid releases in the
+    /// same batch; underflow or storage errors fail and roll back the batch.
+    pub fn kernel_forget_batch(
+        &self,
+        mount: KernelMount,
+        entries: &[(u64, u64)],
+    ) -> OverlayResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        if entries.iter().any(|&(_, count)| count == 0) {
+            return Err(OverlayError::Invalid("zero kernel forget"));
+        }
+        self.atomic_cleanup(|| {
+            self.check_kernel_attached(mount)?;
+            let mut dropped = std::collections::HashSet::new();
+            for &(serial, count) in entries {
+                let Some((owner, held, implicit)) = self.kernel_lookup_row(mount, serial)? else {
+                    if dropped.contains(&serial) {
+                        return Err(OverlayError::Invalid("kernel lookup underflow"));
+                    }
+                    continue;
+                };
+                let after = held
+                    .checked_sub(count)
+                    .ok_or(OverlayError::Invalid("kernel lookup underflow"))?;
+                if after == 0 && !implicit {
+                    self.drop_kernel_lookup(mount, serial, owner)?;
+                    dropped.insert(serial);
+                } else {
+                    self.open.borrow_mut().kernel.put(
+                        (mount.owner, serial),
+                        crate::open::KernelReference {
+                            owner,
+                            count: after,
+                            implicit,
+                        },
+                    );
+                }
+            }
+            // The releases change no lifecycle, capture or base reader.
+            Ok(())
+        })
+    }
     /// Call only after detach and complete kernel/service consumer drain. A
     /// request records nothing here, so the fixed logical mark waits for no
     /// row. An open file or directory handle whose kernel RELEASE can no longer arrive

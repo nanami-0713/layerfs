@@ -1,7 +1,7 @@
 //! The lookup references the export holds for a stateless client: one per
 //! handed-out serial, recovered after collection, and given back when the
 //! serial's last name is gone.
-use super::state::{Kernel, Table, DEPTH, NAMES_HELD, RECENT_KEPT};
+use super::state::{Kernel, Table, DEPTH, FORGET_BATCH_CHUNK, NAMES_HELD, RECENT_KEPT};
 use super::wait::wait;
 use crate::protocol::{attributes::Status, handle::HandleError};
 use layerfs_content::{filesystem::PathName, object::inode_leaf::InodeKind};
@@ -160,75 +160,130 @@ impl Kernel {
     pub(crate) fn entry_taken(&self, stat: &ViewStat, parent: u64, name: &[u8]) {
         let (extra, collect) = {
             let mut table = self.table();
-            if stat.kind == InodeKind::Directory {
-                table.parents.insert(stat.serial, parent);
-            }
-            let root = stat.serial == self.root();
-            if !root {
-                let tick = table.tick();
-                table.used.insert(stat.serial, tick);
-                if table.names.len() < NAMES_HELD || table.names.contains_key(&stat.serial) {
-                    let named = (parent, name.to_vec());
-                    if let Some(old) = table.names.insert(stat.serial, named.clone()) {
-                        if old != named {
-                            if stat.namespace_refs <= 1 {
-                                // The inode has one name: every other name the
-                                // index held for it is one it no longer has.
-                                // (Its old keys stay a moment in a state whose
-                                // nlink the engine last reported higher.)
-                                table.unbind_name(&old, stat.serial);
-                                for alias in table.aliases.remove(&stat.serial).unwrap_or_default()
-                                {
-                                    if table.by_name.get(&alias) == Some(&stat.serial) {
-                                        table.by_name.remove(&alias);
-                                    }
-                                }
-                            } else {
-                                // A hard link: the old name still reaches the
-                                // inode, so it stays, remembered per serial so
-                                // that retiring the serial drops no other name.
-                                table.remember_alias(stat.serial, &old);
-                            }
-                            // Held here: the table lock, and inside it the
-                            // companion lock as everywhere else. Off unless the
-                            // trace is on.
-                            self.trace_bind(
-                                parent,
-                                name,
-                                stat.serial,
-                                match stat.namespace_refs <= 1 {
-                                    true => "unbound",
-                                    false => "alias",
-                                },
-                            );
-                        }
-                    }
-                    table.bind_name(named, stat.serial);
-                }
-            }
-            let extra = root || !table.lookups.insert(stat.serial);
+            let extra = self.record_entry(&mut table, stat, parent, name);
+            table.record_observed(stat);
             let collect = self.collect_excess(&mut table);
             (extra, collect)
         };
-        if extra {
+        if extra && collect.is_empty() {
             self.forget(stat.serial, 1);
+            return;
         }
-        self.release_collected(collect);
-        self.observed(stat);
+        if !collect.is_empty() {
+            self.collected
+                .fetch_add(collect.len() as u64, Ordering::Relaxed);
+            let mut entries = Vec::with_capacity(collect.len() + usize::from(extra));
+            if extra {
+                entries.push((stat.serial, 1));
+            }
+            entries.extend(collect.into_iter().map(|serial| (serial, 1)));
+            self.forget_batch(entries);
+        }
+    }
+    /// Records every entry a READDIRPLUS reply handed out under one table
+    /// lock, gathers duplicate and evicted serials, and dispatches one chunked
+    /// `forget_batch`.
+    pub(crate) fn entries_taken(&self, parent: u64, entries: &[(ViewStat, Vec<u8>)]) {
+        if entries.is_empty() {
+            return;
+        }
+        let to_forget = {
+            let mut table = self.table();
+            let mut to_forget = Vec::new();
+            for (stat, name) in entries {
+                if self.record_entry(&mut table, stat, parent, name) {
+                    to_forget.push((stat.serial, 1));
+                }
+                table.record_observed(stat);
+            }
+            let collected = self.collect_excess(&mut table);
+            if !collected.is_empty() {
+                self.collected
+                    .fetch_add(collected.len() as u64, Ordering::Relaxed);
+                to_forget.extend(collected.into_iter().map(|serial| (serial, 1)));
+            }
+            to_forget
+        };
+        self.forget_batch(to_forget);
+    }
+    fn record_entry(&self, table: &mut Table, stat: &ViewStat, parent: u64, name: &[u8]) -> bool {
+        if stat.kind == InodeKind::Directory {
+            table.parents.insert(stat.serial, parent);
+        }
+        let root = stat.serial == self.root();
+        if !root {
+            let tick = table.tick();
+            table.used.insert(stat.serial, tick);
+            if table.names.len() < NAMES_HELD || table.names.contains_key(&stat.serial) {
+                let named = (parent, name.to_vec());
+                if let Some(old) = table.names.insert(stat.serial, named.clone()) {
+                    if old != named {
+                        if stat.namespace_refs <= 1 {
+                            // The inode has one name: every other name the
+                            // index held for it is one it no longer has.
+                            // (Its old keys stay a moment in a state whose
+                            // nlink the engine last reported higher.)
+                            table.unbind_name(&old, stat.serial);
+                            for alias in table.aliases.remove(&stat.serial).unwrap_or_default() {
+                                if table.by_name.get(&alias) == Some(&stat.serial) {
+                                    table.by_name.remove(&alias);
+                                }
+                            }
+                        } else {
+                            // A hard link: the old name still reaches the
+                            // inode, so it stays, remembered per serial so
+                            // that retiring the serial drops no other name.
+                            table.remember_alias(stat.serial, &old);
+                        }
+                        // Held here: the table lock, and inside it the
+                        // companion lock as everywhere else. Off unless the
+                        // trace is on.
+                        self.trace_bind(
+                            parent,
+                            name,
+                            stat.serial,
+                            match stat.namespace_refs <= 1 {
+                                true => "unbound",
+                                false => "alias",
+                            },
+                        );
+                    }
+                }
+                table.bind_name(named, stat.serial);
+            }
+        }
+        root || !table.lookups.insert(stat.serial)
     }
     fn collect_excess(&self, table: &mut Table) -> Vec<u64> {
-        if table.lookups.len() > self.lookups_held {
-            collectable(table, self.lookups_held - self.lookups_held / 4)
-        } else {
-            Vec::new()
+        if table.lookups.len() <= self.lookups_held {
+            table.clear_collect_backoff();
+            return Vec::new();
         }
+        if let Some((scan_tick, scan_lookups)) = table.collect_backoff {
+            let margin = (self.lookups_held / 16).max(1);
+            let tick_ready = table.tick.saturating_sub(scan_tick) >= RECENT_KEPT;
+            let grown = table.lookups.len().saturating_sub(scan_lookups) >= margin;
+            if !tick_ready && !grown {
+                return Vec::new();
+            }
+        }
+        self.collection_scans.fetch_add(1, Ordering::Relaxed);
+        let collected = collectable(table, self.lookups_held - self.lookups_held / 4);
+        if table.lookups.len() <= self.lookups_held {
+            table.clear_collect_backoff();
+        } else {
+            table.collect_backoff = Some((table.tick, table.lookups.len()));
+        }
+        collected
     }
     fn release_collected(&self, collected: Vec<u64>) {
+        if collected.is_empty() {
+            return;
+        }
         self.collected
             .fetch_add(collected.len() as u64, Ordering::Relaxed);
-        for serial in collected {
-            self.forget(serial, 1);
-        }
+        let entries = collected.into_iter().map(|serial| (serial, 1)).collect();
+        self.forget_batch(entries);
     }
     /// Records that `serial` is now reached as `new_name` in `to` rather than as
     /// `name` in `from` (RENAME). Only the name that moved leaves the index:
@@ -254,6 +309,22 @@ impl Kernel {
     }
     pub(crate) fn forget(&self, serial: u64, count: u64) {
         self.forget_owner(serial, count, None);
+    }
+    pub(crate) fn forget_batch(&self, entries: Vec<(u64, u64)>) {
+        if entries.is_empty() {
+            return;
+        }
+        if entries.len() <= FORGET_BATCH_CHUNK {
+            if let Ok((services, _)) = self.request() {
+                drop(wait(services.forget_batch(self.mount, entries)));
+            }
+            return;
+        }
+        for chunk in entries.chunks(FORGET_BATCH_CHUNK) {
+            if let Ok((services, _)) = self.request() {
+                drop(wait(services.forget_batch(self.mount, chunk.to_vec())));
+            }
+        }
     }
     fn forget_owner(&self, serial: u64, count: u64, owner: Option<u64>) {
         if let Ok((services, _)) = self.request() {
@@ -306,6 +377,9 @@ impl Kernel {
                 .remove(&serial)
                 .filter(|file| retired_handle != Some(file.handle))
                 .and_then(|file| table.retire_file(serial, file));
+            if file.is_some() || !directories.is_empty() {
+                table.clear_collect_backoff();
+            }
             (file, directories, table.lookups.remove(&serial))
         };
         if let Some((serial, handle)) = file {

@@ -262,9 +262,7 @@ pub fn list(kernel: &Kernel, request: Listing) -> Result<Vec<u8>, Status> {
             kernel.refresh_listed_parents(request.serial, &listed_directories);
             // Each handed-out handle keeps exactly one reference, recorded
             // after the visit that took it, as a LOOKUP records its own.
-            for (stat, name) in &handed {
-                kernel.entry_taken(stat, request.serial, name);
-            }
+            kernel.entries_taken(request.serial, &handed);
             (at_end, directory)
         }
     };

@@ -376,6 +376,18 @@ impl RequestServices for FilesystemPort {
             false,
         )
     }
+    fn forget_batch(
+        &self,
+        mount: KernelMount,
+        entries: Vec<(u64, u64)>,
+    ) -> ServiceFuture<'_, ServiceReply<()>> {
+        self.call(
+            move |job_client: &crate::OwnerClient, route| {
+                job_client.kernel_forget_batch(route, mount, entries)
+            },
+            false,
+        )
+    }
     fn reserve_serial(&self) -> Result<Option<u64>, ServiceError> {
         self.fenced(true)?;
         match self.0.ports().take_serial(self.0.workspace()) {

@@ -19,9 +19,12 @@ impl Kernel {
         for (handle, (serial, _)) in table.directories {
             self.close_directory(serial, handle);
         }
-        for serial in table.lookups {
-            self.forget(serial, 1);
-        }
+        let lookups = table
+            .lookups
+            .into_iter()
+            .map(|serial| (serial, 1))
+            .collect();
+        self.forget_batch(lookups);
         released
     }
     fn retained_count(&self) -> usize {
@@ -59,6 +62,7 @@ impl Kernel {
             names_refused: count(&self.names_refused),
             names_detached: count(&self.names_detached),
             collected: count(&self.collected),
+            collection_scans: count(&self.collection_scans),
             resolved: count(&self.resolved),
             unresolved: count(&self.unresolved),
         }
@@ -103,6 +107,8 @@ pub struct Released {
     pub names_detached: u64,
     /// References collected beyond the bound, over the export's life.
     pub collected: u64,
+    /// Full lookup eviction scans run over the export's life.
+    pub collection_scans: u64,
     /// SqliteHandles of collected serials resolved again by their name.
     pub resolved: u64,
     /// SqliteHandles of collected serials whose name no longer reaches them.

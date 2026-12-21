@@ -87,6 +87,16 @@ impl OwnerClient {
             db.kernel_forget_owner(mount, serial, count, lookup_owner)
         })
     }
+    pub fn kernel_forget_batch(
+        &self,
+        route: Route,
+        mount: KernelMount,
+        entries: Vec<(u64, u64)>,
+    ) -> Result<(), OwnerError> {
+        self.call(route, ServiceClass::General, None, move |db| {
+            db.kernel_forget_batch(mount, &entries)
+        })
+    }
     pub fn kernel_retained_mount(
         &self,
         route: Route,

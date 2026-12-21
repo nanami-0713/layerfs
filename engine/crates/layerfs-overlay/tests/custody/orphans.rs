@@ -1362,3 +1362,81 @@ fn deferred_orphan_terminal_unmount_disposes_cleanly() {
     db.release_base_source(source).unwrap();
     db.close_database().unwrap();
 }
+
+#[test]
+fn kernel_forget_batch_handles_stale_live_and_multiple_orphans_in_one_transaction() {
+    let temp = Temp::new();
+    let db = temp.db();
+    db.open_workspace([187; 32]).unwrap();
+    let mount = db.create_kernel_mount(1).unwrap();
+    let source = db.acquire_base_source(1).unwrap();
+
+    // Live serials: 300 (count 1), 301 (count 2), 302 (count 1).
+    kernel_lookup_file(&db, mount, 300, 16);
+    kernel_lookup_file(&db, mount, 301, 16);
+    kernel_lookup_file(&db, mount, 301, 16);
+    kernel_lookup_file(&db, mount, 302, 16);
+
+    // Three unlinked orphans with local payload so cleanup touches SQLite.
+    for serial in 400..403 {
+        let mut file = File::new(&db, source, serial, Vec::new());
+        file.write(0, format!("orphan payload {serial}").as_bytes());
+        let size = file.expect.len() as u64;
+        kernel_lookup_file(&db, mount, serial, size);
+        let mut removed = file.inode(size);
+        removed.nlink = 0;
+        let p = db
+            .apply(
+                source,
+                &Changes {
+                    inodes: vec![removed],
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        db.reply_attempted(p).unwrap();
+    }
+    assert_eq!(db.resources().unwrap().open.orphan_files, 3);
+
+    // One batch with a stale serial (9999), three live serials, and all three orphans.
+    let before = db.diagnostics();
+    db.kernel_forget_batch(
+        mount,
+        &[
+            (9999, 1),
+            (300, 1),
+            (301, 1),
+            (302, 1),
+            (400, 1),
+            (401, 1),
+            (402, 1),
+        ],
+    )
+    .unwrap();
+    let work = db.diagnostics().since(&before);
+    assert_eq!(
+        work.statements[StatementKind::Begin as usize].executions,
+        1,
+        "batch forget of multiple orphans must share one SQLite transaction"
+    );
+
+    // Underflow in a batch fails and rolls back earlier decrements in the same batch.
+    let err = db.kernel_forget_batch(mount, &[(301, 1), (301, 5)]);
+    assert!(
+        matches!(err, Err(OverlayError::Invalid("kernel lookup underflow"))),
+        "unexpected error: {err:?}"
+    );
+    // Serial 301 must still be held with count 1 after rollback.
+    db.kernel_forget_batch(mount, &[(301, 1)]).unwrap();
+
+    maintain(&db);
+    let end = db.resources().unwrap();
+    assert_eq!(end.open.orphan_files, 0);
+    assert_eq!(end.counts.payload_cells, 0);
+    assert_eq!(end.counts.maintenance_targets, 0);
+    // Only the root's implicit mount lookup remains.
+    assert_eq!(end.open.kernel_entries, 1);
+
+    db.release_base_source(source).unwrap();
+    db.close().unwrap();
+}
