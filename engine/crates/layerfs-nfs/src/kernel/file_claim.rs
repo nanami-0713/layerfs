@@ -123,6 +123,7 @@ impl Kernel {
                     });
             }
             table.retiring_files.remove(&handle);
+            table.clear_collect_backoff();
             self.files_drained.notify_all();
         }
     }

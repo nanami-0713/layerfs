@@ -60,6 +60,9 @@ pub struct Watch {
     pub directory_visits: AtomicU64,
     pub directory_attributes: AtomicU64,
     pub cookie_publishes: AtomicU64,
+    pub forgets: AtomicU64,
+    pub forget_batches: AtomicU64,
+    pub forget_batch_entries: AtomicU64,
 }
 pub struct PauseGetattr {
     pub serial: u64,
@@ -254,7 +257,19 @@ impl RequestServices for Request {
         count: u64,
         lookup_owner: Option<u64>,
     ) -> ServiceFuture<'_, ServiceReply<()>> {
+        self.watch.forgets.fetch_add(1, Ordering::Relaxed);
         self.inner.forget(mount, serial, count, lookup_owner)
+    }
+    fn forget_batch(
+        &self,
+        mount: KernelMount,
+        entries: Vec<(u64, u64)>,
+    ) -> ServiceFuture<'_, ServiceReply<()>> {
+        self.watch.forget_batches.fetch_add(1, Ordering::Relaxed);
+        self.watch
+            .forget_batch_entries
+            .fetch_add(entries.len() as u64, Ordering::Relaxed);
+        self.inner.forget_batch(mount, entries)
     }
     fn reserve_serial(&self) -> Result<Option<u64>, ServiceError> {
         let refuse = self

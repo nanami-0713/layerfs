@@ -9,7 +9,7 @@
 //! not change until the export happens to observe the directory again.
 use super::{mutation::Wcc, state::Kernel, wait::wait};
 use crate::protocol::attributes::{refusal, Status};
-use layerfs_content::{filesystem::PathName, object::inode_leaf::InodeKind};
+use layerfs_content::filesystem::PathName;
 use layerfs_overlay::{OverlayError, READ_WINDOW};
 use layerfs_vfs::{
     ports::mount::ServiceError,
@@ -222,13 +222,7 @@ impl Kernel {
     /// Records the facts a published or observed stat reports for COMMIT
     /// and for [`Kernel::directory_wcc`].
     pub(crate) fn observed(&self, stat: &ViewStat) {
-        let mut table = self.table();
-        if let Some(held) = table.files.get_mut(&stat.serial) {
-            held.stat = stat.clone();
-        }
-        if stat.kind == InodeKind::Directory {
-            table.directory_stats.insert(stat.serial, stat.clone());
-        }
+        self.table().record_observed(stat);
     }
     /// `wcc_data` of a directory a change named but could not have touched:
     /// an AppleDouble companion lives in the export alone, so creating,

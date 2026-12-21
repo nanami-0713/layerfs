@@ -39,6 +39,9 @@ pub(super) const DEPTH: usize = 4096;
 /// Serials used within this many most recent uses are never collected: a
 /// call another connection is serving may be about to use them.
 pub const RECENT_KEPT: u64 = 64;
+/// Maximum serials released per `forget_batch` owner job so no single batch
+/// starves concurrent workspace operations.
+pub(super) const FORGET_BATCH_CHUNK: usize = 256;
 
 /// A name in one directory: (directory serial, name bytes).
 pub(crate) type Named = (u64, Vec<u8>);
@@ -141,12 +144,27 @@ pub(crate) struct Table {
     /// nothing in it, so its `wcc_data` answers from here (see
     /// [`Kernel::directory_wcc`]).
     pub directory_stats: HashMap<u64, ViewStat>,
+    /// Recorded `(tick, lookups.len())` when `collect_excess` could not bring
+    /// `lookups.len()` to or below `lookups_held`. Cleared when `lookups.len()`
+    /// returns within the bound or an open descriptor closes.
+    pub collect_backoff: Option<(u64, usize)>,
     pub tick: u64,
 }
 impl Table {
     pub fn tick(&mut self) -> u64 {
         self.tick += 1;
         self.tick
+    }
+    pub(crate) fn clear_collect_backoff(&mut self) {
+        self.collect_backoff = None;
+    }
+    pub(crate) fn record_observed(&mut self, stat: &ViewStat) {
+        if let Some(held) = self.files.get_mut(&stat.serial) {
+            held.stat = stat.clone();
+        }
+        if stat.kind == layerfs_content::object::inode_leaf::InodeKind::Directory {
+            self.directory_stats.insert(stat.serial, stat.clone());
+        }
     }
     /// Serials kept alive by a silly name.
     pub fn pinned(&self, serial: u64) -> bool {
@@ -234,9 +252,11 @@ pub struct Kernel {
     /// Listed names kept before the first pruning of those no open
     /// descriptor published.
     pub(super) cookies_held: usize,
-    /// References collected, handles resolved again, and resolutions that
-    /// found another serial or none (stale), over the export's life.
+    /// References collected, full eviction scans run, handles resolved again,
+    /// and resolutions that found another serial or none (stale), over the
+    /// export's life.
     pub(super) collected: AtomicU64,
+    pub(super) collection_scans: AtomicU64,
     pub(super) resolved: AtomicU64,
     pub(super) unresolved: AtomicU64,
     /// Silly renames served as unlinks, and creations refused by name.
@@ -268,6 +288,7 @@ impl Kernel {
             lookups_held: LOOKUPS_HELD,
             cookies_held: COOKIES_HELD,
             collected: AtomicU64::new(0),
+            collection_scans: AtomicU64::new(0),
             resolved: AtomicU64::new(0),
             unresolved: AtomicU64::new(0),
             silly_renamed: AtomicU64::new(0),

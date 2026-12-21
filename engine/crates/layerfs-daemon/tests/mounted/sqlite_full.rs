@@ -73,6 +73,7 @@ impl RequestServices for ObserveRequest {
         base() -> BaseView;
         recognize(serial:u64,offset:u64,data:WriteData) -> WriteData;
         forget(mount:KernelMount,serial:u64,count:u64,lookup_owner:Option<u64>) -> ServiceReply<()>;
+        forget_batch(mount:KernelMount,entries:Vec<(u64, u64)>) -> ServiceReply<()>;
         reply_attempted(publication:Publication) -> ServiceReply<()>;
     }
     fn provider_failure(&self) -> Result<Option<ServiceError>, ServiceError> {

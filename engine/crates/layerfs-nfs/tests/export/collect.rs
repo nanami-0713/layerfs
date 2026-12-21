@@ -6,8 +6,16 @@
 //! Commit afterwards holds exactly what the client made.
 use crate::client;
 use crate::rig;
+use crate::spy;
 use client::{Client, OK, STALE};
-use std::{fs, net::TcpListener, path::PathBuf, time::Duration};
+use layerfs_daemon::Mounted;
+use std::{
+    fs,
+    net::TcpListener,
+    path::PathBuf,
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
 
 const UID: u32 = 501;
 const GID: u32 = 20;
@@ -219,6 +227,232 @@ fn references_stay_bounded_and_collected_handles_resolve() {
     let released = server.stop();
     println!("RELEASED {released:?}");
     assert!(released.lookups <= ceiling);
+    let (_, outstanding) = rig.stop(released);
+    assert_eq!(outstanding, 0);
+    fs::remove_dir_all(&source).unwrap();
+}
+
+fn list_all_plus(client: &mut Client, dir: &[u8], budget: u32) -> (usize, usize) {
+    let mut cookie = 0;
+    let mut verifier = 0;
+    let mut rpcs = 0;
+    let mut count = 0;
+    loop {
+        let (entries, next_verifier, eof, _) = client
+            .readdir_with_directory(dir, cookie, verifier, budget, true)
+            .unwrap();
+        rpcs += 1;
+        for entry in &entries {
+            if entry.name != b"." && entry.name != b".." {
+                count += 1;
+            }
+            cookie = entry.cookie;
+        }
+        verifier = next_verifier;
+        if eof {
+            break;
+        }
+    }
+    (rpcs, count)
+}
+
+#[test]
+fn readdirplus_over_known_entries_batches_duplicate_forgets() {
+    let source = temp("rdp-batch-src");
+    let work = temp("rdp-batch-work");
+    drop(fs::remove_dir_all(&source));
+    drop(fs::remove_dir_all(&work));
+    fs::create_dir_all(source.join("dir")).unwrap();
+    for i in 0..80 {
+        fs::write(source.join(format!("dir/file_{i:03}")), b"x").unwrap();
+    }
+
+    let rig = rig::Rig::new(&source, &work, Duration::from_secs(60));
+    let watch = Arc::new(spy::Watch::default());
+    let services = Arc::new(spy::Spy {
+        inner: Arc::new(Mounted(rig.bound.clone())),
+        watch: watch.clone(),
+    });
+    let server = rig.export_services(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        services,
+        UID,
+        GID,
+        false,
+    );
+    let mut client = Client::connect(server.local_addr(), UID, GID);
+    let root = client.mnt("/");
+    let (dir, _) = client.lookup(&root, b"dir").unwrap();
+
+    // First READDIRPLUS populates Table::lookups.
+    let (_, listed) = list_all_plus(&mut client, &dir, 65536);
+    assert_eq!(listed, 80);
+
+    let forgets_before = watch.forgets.load(Ordering::Relaxed);
+    let batches_before = watch.forget_batches.load(Ordering::Relaxed);
+    let batch_entries_before = watch.forget_batch_entries.load(Ordering::Relaxed);
+
+    // Second READDIRPLUS over already-known entries must batch duplicate forgets.
+    let (rpcs, relisted) = list_all_plus(&mut client, &dir, 65536);
+    assert_eq!(relisted, 80);
+
+    let forgets_delta = watch.forgets.load(Ordering::Relaxed) - forgets_before;
+    let batches_delta = watch.forget_batches.load(Ordering::Relaxed) - batches_before;
+    let batch_entries_delta =
+        watch.forget_batch_entries.load(Ordering::Relaxed) - batch_entries_before;
+
+    assert_eq!(
+        forgets_delta, 0,
+        "READDIRPLUS over known entries must not issue per-entry forget calls"
+    );
+    assert!(
+        batches_delta >= 1 && batches_delta <= rpcs as u64,
+        "expected at most one forget_batch per READDIRPLUS RPC (got {batches_delta} for {rpcs} RPCs)"
+    );
+    assert_eq!(
+        batch_entries_delta, 80,
+        "expected all 80 duplicate serials released via forget_batch"
+    );
+
+    drop(client);
+    let (_, outstanding) = rig.stop(server.stop());
+    assert_eq!(outstanding, 0);
+    fs::remove_dir_all(&source).unwrap();
+}
+
+#[test]
+fn uncollectable_table_backs_off_full_eviction_scans() {
+    let source = temp("backoff-src");
+    let work = temp("backoff-work");
+    drop(fs::remove_dir_all(&source));
+    drop(fs::remove_dir_all(&work));
+    // Build a chain of 24 nested directories so every directory is pinned as a
+    // parent of the next held entry, making the table uncollectable above bound=16.
+    let mut nested = source.clone();
+    for depth in 0..24 {
+        nested = nested.join(format!("d{depth}"));
+    }
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("pin"), b"pinned leaf").unwrap();
+
+    let mut rig = rig::Rig::new(&source, &work, Duration::from_secs(60));
+    rig.lookups_held = 16;
+    let server = rig.export(TcpListener::bind("127.0.0.1:0").unwrap(), UID, GID, false);
+    let mut client = Client::connect(server.local_addr(), UID, GID);
+    let root = client.mnt("/");
+
+    let mut dir = root;
+    for depth in 0..24 {
+        let (next, _) = client.lookup(&dir, format!("d{depth}").as_bytes()).unwrap();
+        dir = next;
+    }
+    let (pin, _) = client.lookup(&dir, b"pin").unwrap();
+    // Open the leaf file so it holds an implicit file descriptor as well.
+    assert_eq!(client.read_all(&pin, 64), b"pinned leaf");
+
+    let before = server.held();
+    assert!(
+        before.lookups > 16,
+        "expected table above lookups_held (got {})",
+        before.lookups
+    );
+
+    // Issue 40 lookups (< RECENT_KEPT = 64) on the already-known pinned leaf.
+    // Without backoff, every lookup would repeat a full O(L log L) scan.
+    for _ in 0..40 {
+        client.lookup(&dir, b"pin").unwrap();
+    }
+    let after_backoff = server.held();
+    let scans_during_backoff = after_backoff.collection_scans - before.collection_scans;
+    assert!(
+        scans_during_backoff <= 1,
+        "expected eviction backoff to skip redundant full scans (ran {scans_during_backoff} scans for 40 lookups)"
+    );
+
+    // Closing an open descriptor clears the backoff so the next lookup scans again.
+    let closed = server.close_files().unwrap();
+    assert_eq!(closed, 1);
+    let scans_before_close_lookup = server.held().collection_scans;
+    client.lookup(&dir, b"pin").unwrap();
+    assert_eq!(
+        server.held().collection_scans,
+        scans_before_close_lookup + 1,
+        "closing an open descriptor must clear eviction scan backoff"
+    );
+
+    drop(client);
+    let (_, outstanding) = rig.stop(server.stop());
+    assert_eq!(outstanding, 0);
+    fs::remove_dir_all(&source).unwrap();
+}
+
+#[test]
+fn large_eviction_and_readdirplus_chunks_forget_batches() {
+    let source = temp("chunk-src");
+    let work = temp("chunk-work");
+    drop(fs::remove_dir_all(&source));
+    drop(fs::remove_dir_all(&work));
+    for d in 0..4 {
+        let dir_path = source.join(format!("dir_{d}"));
+        fs::create_dir_all(&dir_path).unwrap();
+        for f in 0..350 {
+            fs::write(dir_path.join(format!("f_{f:04}")), b"data").unwrap();
+        }
+    }
+
+    let mut rig = rig::Rig::new(&source, &work, Duration::from_secs(60));
+    // 512 lookups held: exceeding 512 trims down to 384 and teardown releases > 256 serials.
+    rig.lookups_held = 512;
+    let watch = Arc::new(spy::Watch::default());
+    let services = Arc::new(spy::Spy {
+        inner: Arc::new(Mounted(rig.bound.clone())),
+        watch: watch.clone(),
+    });
+    let server = rig.export_services(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        services,
+        UID,
+        GID,
+        false,
+    );
+    let mut client = Client::connect(server.local_addr(), UID, GID);
+    let root = client.mnt("/");
+
+    let mut dir_handles = Vec::new();
+    for d in 0..4 {
+        let (handle, _) = client.lookup(&root, format!("dir_{d}").as_bytes()).unwrap();
+        dir_handles.push(handle);
+    }
+
+    // Two full READDIRPLUS passes across 1,400 files exceed lookups_held and re-list warm entries.
+    for _ in 0..2 {
+        for dir in &dir_handles {
+            let (_, count) = list_all_plus(&mut client, dir, 65536);
+            assert_eq!(count, 350);
+        }
+    }
+
+    let forgets = watch.forgets.load(Ordering::Relaxed);
+    let batches = watch.forget_batches.load(Ordering::Relaxed);
+    let batch_entries = watch.forget_batch_entries.load(Ordering::Relaxed);
+
+    assert_eq!(
+        forgets, 0,
+        "READDIRPLUS and lookup eviction must use forget_batch instead of per-serial forget"
+    );
+    assert!(
+        batch_entries >= 1_500,
+        "expected >= 1500 batched forget entries across eviction and re-listing (got {batch_entries})"
+    );
+    assert!(
+        batches * 20 < batch_entries,
+        "expected multi-order reduction in owner jobs (batches={batches}, entries={batch_entries})"
+    );
+
+    drop(client);
+    let released = server.stop();
+    // Teardown also releases held lookups via chunked forget_batch, not single forget.
+    assert_eq!(watch.forgets.load(Ordering::Relaxed), 0);
     let (_, outstanding) = rig.stop(released);
     assert_eq!(outstanding, 0);
     fs::remove_dir_all(&source).unwrap();
