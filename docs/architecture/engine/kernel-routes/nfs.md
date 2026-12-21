@@ -193,30 +193,36 @@ Known residual, not fixed by the export:
 | READ claims its descriptor only through the engine's local read visit. Retirement removes the descriptor from the cache and the last claim closes it. Commit preparation drains its selected file closes before capture, without holding the table lock across owner work or waiting for READ's Store or socket work. The export keeps the first close failure and refuses capture if it cannot certify the drain | [`file_claim.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/file_claim.rs), [`descriptors.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/descriptors.rs), [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs) |
 | An export remembers the facts it last published or observed for a directory (LOOKUP, GETATTR, OPENDIR, a publishing change) and answers from them only where no job reads that directory: an AppleDouble companion's `wcc_data`, whose change never touches it. A directory listing is not such a place: its reply says only what its own window read | [`references.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/references.rs), [`companions.rs`](../../../../engine/crates/layerfs-nfs/src/apple_double/companions.rs) |
 
-## Refresh after install (`refresh.rs`, daemon `export.rs`, `invalidate.rs`)
+## Refresh after install (`refresh.rs`, daemon `refresh.rs`, `export.rs`, `custody.rs`, `invalidate.rs`)
 
 ```text
  Commit installed R' while the export showed R  (R' != R)
    Server::installed(): close file and directory descriptors
    stale_after_install(R, R') -> serials (at most REFRESHED = 4096)
    Server::refresh(serials): (serial, path) of each the export knows
-   Commit reply sent; thread layerfs-nfs-refresh, per path in order:
+   Commit reply sent; Exported's RefreshCoordinator spawns layerfs-nfs-refresh, per path in order:
+     stop immediately if cancelled
      lstat through the mount (skip a symlink, a vanished path, another inode)
-     Refresher::arm(serial, mode the client shows)   -- one mark, that mode
+     stop immediately if cancelled; Refresher::arm(serial, mode the client shows)   -- one mark, that mode
      chmod(path, that mode)
        client SETATTR -> mode-only, marked, asking the marked mode?
          answer current attrs, change nothing, take the mark
          -> new post-op attrs -> client drops its cache
        any other SETATTR (another mode included) -> applied as always
+ Unmount / ForceUnmount:
+   RefreshCoordinator::cancel_and_wait(CANCEL_WAIT) before detach_helper
+   (keeps coordinator open so a reversible busy unmount still refreshes later installs)
+   teardown_export: server.shutdown() -> RefreshCoordinator::close_and_join()
 ```
 
 | Rule | Source |
 | --- | --- |
-| One inode is marked right before its own refresh chmod, with the exact mode that chmod asks (the one the client shows through the mount point). A mark is taken by one mode-only SETATTR asking that mode and ends after `MARK_LIFE` (30 s); a serial the client never saw is left out; symlinks, vanished paths and paths that now name another inode are skipped; the thread stops once the export is gone or stopping | [`refresh.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/refresh.rs), [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs), [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs) |
+| One inode is marked right before its own refresh chmod, with the exact mode that chmod asks (the one the client shows through the mount point). A mark is taken by one mode-only SETATTR asking that mode and ends after `MARK_LIFE` (30 s); a serial the client never saw is left out; symlinks, vanished paths and paths that now name another inode are skipped; the thread checks cancellation before both `symlink_metadata` and `set_permissions` and stops once cancelled or once the export is gone or stopping | [`refresh.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/refresh.rs), [`server.rs`](../../../../engine/crates/layerfs-nfs/src/server.rs), [`refresh.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/refresh.rs) |
+| `Exported` owns each `layerfs-nfs-refresh` thread through `RefreshCoordinator`. Both normal and forced unmount cancel active refresh threads and wait up to `CANCEL_WAIT` before running `detach_helper`; a reversible busy unmount leaves the coordinator open so future installs still refresh. `teardown_export` closes the coordinator and joins any remaining handles after `server.shutdown()` unblocks the socket so no refresh probe outlives teardown | [`custody.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/custody.rs), [`refresh.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/refresh.rs), [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs) |
 | The refresh never writes into the Workspace and never reverts a mode the install changed | [`refresh.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/refresh.rs) |
 | The mark suppresses only the refresh's own chmod. A client SETATTR asking another mode is applied even on a marked inode, and the refresh chmod still on its way is then answered without a change, so it never overwrites the newer mode. The one request the export cannot tell from the refresh's is a client chmod to the very mode just marked, sent in the microseconds between the mark and the refresh's chmod: it is answered unchanged and the refresh's chmod that follows applies that same mode | [`refresh.rs`](../../../../engine/crates/layerfs-nfs/src/kernel/refresh.rs) |
-| Best effort: the refresh runs after the Commit reply, so a client may still serve its cached attributes and listings for a moment after it; the walk stops at `REFRESHED` (4,096) stale inodes, and a failed walk, a failed chmod or one the client never sends leaves the rest to `actimeo` and close-to-open | [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs) |
-| `LAYERFS_NFS_REFRESH=0` leaves the client to `actimeo` and close-to-open | [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs) |
+| Best effort: the refresh runs after the Commit reply, so a client may still serve its cached attributes and listings for a moment after it; the walk stops at `REFRESHED` (4,096) stale inodes, and a failed walk, a failed chmod or one the client never sends leaves the rest to `actimeo` and close-to-open | [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs), [`refresh.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/refresh.rs) |
+| `LAYERFS_NFS_REFRESH=0` leaves the client to `actimeo` and close-to-open | [`export.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/export.rs), [`refresh.rs`](../../../../engine/crates/layerfs-daemon/src/workspace/nfs/refresh.rs) |
 
 ## AppleDouble files (`apple_double.rs`, `apple_double/edit.rs`, `apple_double/index.rs`, `apple_double/reclaim.rs`, `apple_double_codec.rs`, `apple_double_spill.rs`)
 
