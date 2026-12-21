@@ -314,6 +314,20 @@ impl HistoryCatalog for HistoryProvider {
         self.read_statement(|tx| layerstack::layer(tx, id))
     }
 
+    fn layer_logical_sizes(
+        &self,
+        layers: &[LayerId],
+    ) -> HistoryResult<std::collections::BTreeMap<LayerId, u64>> {
+        if layers.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let mut unique: Vec<LayerId> = layers.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        let rows = self.read_statement(|tx| layer_logical_sizes(tx, &unique))?;
+        Ok(rows.into_iter().collect())
+    }
+
     fn commit_history(
         &self,
         request: &CommitHistoryRequest,
@@ -684,6 +698,33 @@ fn layer_roots(
     for &id in layers {
         if let Some(rec) = layerstack::layer(tx, id)? {
             rows.push((NodeId::Layer(id), rec.root));
+        }
+    }
+    Ok(rows)
+}
+
+fn layer_logical_sizes(
+    tx: &super::statement::transaction::Transaction<'_>,
+    layers: &[LayerId],
+) -> HistoryResult<Vec<(LayerId, u64)>> {
+    use super::statement::rows::{cell, layer_column, required};
+    use crate::backend::Column;
+    let cols = vec![Column::Bytes(
+        layers.iter().map(|id| id.as_slice().to_vec()).collect(),
+    )];
+    if let Some(result) = tx.arrays("layer_logical_sizes_by_ids", cols) {
+        let mut rows = Vec::new();
+        for row in result? {
+            let id = required(layer_column(&row, 0)?, "Layer id")?;
+            let logical = cell::<i64>(&row, 1)? as u64;
+            rows.push((id, logical));
+        }
+        return Ok(rows);
+    }
+    let mut rows = Vec::new();
+    for &id in layers {
+        if let Some(rec) = layerstack::layer(tx, id)? {
+            rows.push((id, rec.logical));
         }
     }
     Ok(rows)

@@ -2,6 +2,7 @@ mod export;
 mod export_total;
 mod family;
 mod list_intersection;
+mod list_servers;
 mod list_worker;
 #[path = "../support/postgres_url.rs"]
 mod postgres_url;

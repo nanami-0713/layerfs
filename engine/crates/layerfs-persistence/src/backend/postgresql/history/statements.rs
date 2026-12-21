@@ -199,6 +199,9 @@ pub(crate) fn arrays(key: &str) -> Option<&'static str> {
         "layer_roots_by_ids" => Some(include_str!(
             "../../../../sql/postgresql/history/node/layer_roots_by_ids.sql"
         )),
+        "layer_logical_sizes_by_ids" => Some(include_str!(
+            "../../../../sql/postgresql/history/node/layer_logical_sizes_by_ids.sql"
+        )),
         "hint_blocks_of_groups" => Some(include_str!(
             "../../../../sql/postgresql/history/index/hint_blocks_of_groups.sql"
         )),

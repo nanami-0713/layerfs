@@ -161,9 +161,14 @@ only, and one given with another filter, or to another call, is
 companion when not `ready`; its long form adds `store`, `engine`, `machine`,
 `commit` (main's head, null for a project whose Store was not read) and
 `created_at`. A Store whose records say it is not ready is not asked: its
-recorded projects are listed `blocked`. `--with stats` adds `size` to each
-row: the length main's head publication records, one record per project and
-no tree walk; it is left out for a blocked project
+recorded projects are listed `blocked`. Unblocked Stores with remaining
+projects are probed in ordered page-budgeted windows, grouped by server (a
+sqlite Store's machine, a PostgreSQL Store's host and port), up to 8 server
+groups at a time; a server or worker that does not answer is not asked again
+for its other Stores, while Store-level refusals still probe sibling Stores.
+`--with stats` adds `size` to each row: the length main's head publication
+records, fetched in a batched catalog read per Store with no tree walk; it is
+left out for a blocked project
 ([`status/listing.rs`](../../../../control/crates/layerfs-store/src/data/project/status/listing.rs)).
 
 ```console
