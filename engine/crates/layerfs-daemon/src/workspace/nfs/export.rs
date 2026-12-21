@@ -36,6 +36,7 @@ use super::{
         Failure, Service, Success,
     },
     helper::{listed, mounted_under, Helpers, Ran},
+    refresh::{RefreshCoordinator, CANCEL_WAIT},
 };
 use layerfs_nfs::{ExportConfig, Released, Server};
 use layerfs_overlay::{CleanupState, KernelMount};
@@ -57,37 +58,7 @@ use std::{
 /// receipt, the mount options and FSINFO cannot drift apart.
 const WINDOW: u32 = layerfs_nfs::TRANSFER_WINDOW;
 pub use super::helper::{Helper, HELPER_WAIT, REAP_WAIT};
-
-/// Stale inodes one install refreshes through the mount point at most.
-pub const REFRESHED: usize = 4096;
-/// `0` turns the post-install refresh off (see [`Service::installed_export`]).
-pub const REFRESH: &str = "LAYERFS_NFS_REFRESH";
-
-/// One mode-preserving chmod of each path below `root`, through the host's
-/// NFS client, in order and at most once each. A symbolic link (chmod would
-/// follow it), a path that is gone and a path whose inode number is not its
-/// serial's `fileid` (it names another inode) are skipped. Each chmod asks
-/// the mode the client shows and is marked with exactly that mode first, so
-/// the export answers it without a change; a client chmod to another mode is
-/// still applied, and stays (see `layerfs_nfs::kernel::refresh`). Stops when
-/// the export is gone.
-fn refresh(root: &std::path::Path, refresher: &layerfs_nfs::Refresher, paths: &[(u64, PathBuf)]) {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    for (serial, path) in paths {
-        let path = root.join(path);
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if metadata.file_type().is_symlink() || Some(metadata.ino()) != refresher.fileid(*serial) {
-            continue;
-        }
-        let mode = metadata.mode() & 0o7777;
-        if !refresher.arm(*serial, mode) {
-            return;
-        }
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
-    }
-}
+pub use super::refresh::{REFRESH, REFRESHED};
 /// How the host's NFS client mounts, flushes and unmounts an export.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Mounter {
@@ -507,6 +478,7 @@ impl Service {
                         ready: receipt(token, text, mount, port),
                         tracked: false,
                         adopted,
+                        refresh: Arc::new(RefreshCoordinator::new()),
                     })),
                     evidence: Box::new(()),
                     forced: None,
@@ -531,6 +503,7 @@ impl Service {
             ready: receipt(token, text.clone(), mount, port),
             tracked: serving.is_mounted(&text).unwrap_or(false),
             adopted,
+            refresh: Arc::new(RefreshCoordinator::new()),
         })
     }
     /// No client mount and no export of this attempt remains: revoke its
@@ -615,12 +588,14 @@ impl Service {
         shown: layerfs_content::ObjectId,
         installed: layerfs_content::ObjectId,
     ) -> Result<bool, Failure> {
-        let (server, directory) = {
+        let (server, directory, refresh) = {
             let entries = self.entries.lock().map_err(|_| Failure::Poisoned)?;
             match &super::super::registry::bound(&entries, token)?.kernel {
-                Kernel::Exported(exported) => {
-                    (exported.server.clone(), exported.ready.directory.clone())
-                }
+                Kernel::Exported(exported) => (
+                    exported.server.clone(),
+                    exported.ready.directory.clone(),
+                    exported.refresh.clone(),
+                ),
                 _ => return Ok(false),
             }
         };
@@ -651,11 +626,7 @@ impl Service {
         });
         let paths = server.refresh(stale);
         if !paths.is_empty() {
-            let root = PathBuf::from(directory);
-            let refresher = server.refresher();
-            let _ = std::thread::Builder::new()
-                .name("layerfs-nfs-refresh".into())
-                .spawn(move || refresh(&root, &refresher, &paths));
+            refresh.spawn(PathBuf::from(directory), server.refresher(), paths);
         }
         Ok(true)
     }
@@ -690,6 +661,7 @@ impl Service {
         mut export_guard: ExportGuard<'_>,
         prior: Activity,
     ) -> Result<Success, Failure> {
+        export_guard.exported().refresh.cancel_and_wait(CANCEL_WAIT);
         let (helper, ran) = self.detach_helper(export_guard.exported(), |m| &m.unmount);
         let helper_ended = ran.answered();
         match ran {
@@ -752,6 +724,7 @@ impl Service {
             ready,
             tracked,
             adopted,
+            refresh,
         } = exported;
         let (released, stopped) = match Arc::try_unwrap(server) {
             Ok(mut server) => (server.shutdown(), work(&server)),
@@ -766,12 +739,14 @@ impl Service {
                         ready,
                         tracked,
                         adopted,
+                        refresh,
                     },
                     forced,
                     false,
                 ))
             }
         };
+        refresh.close_and_join();
         if let Err(failure) = self.job(workspace.route(), |client: &crate::OwnerClient, route| {
             client.kernel_revoke(route, mount)
         }) {
@@ -866,6 +841,7 @@ impl Service {
                 ..facts.clone()
             };
             let mut export_guard = ExportGuard::new(self, token, exported, Some(panic_facts));
+            export_guard.exported().refresh.cancel_and_wait(CANCEL_WAIT);
             let (helper, ran) = self.detach_helper(export_guard.exported(), |m| &m.force);
             let helper_ended = ran.answered();
             match ran {

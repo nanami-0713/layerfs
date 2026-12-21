@@ -26,6 +26,8 @@ pub(crate) struct Exported {
     pub tracked: bool,
     /// The mount point was adopted (an explicit target): never removed.
     pub adopted: bool,
+    /// Coordinates post-install `layerfs-nfs-refresh` threads for this export.
+    pub refresh: Arc<super::refresh::RefreshCoordinator>,
 }
 /// A terminal operation owns the export; status still observes it.
 pub(crate) struct ExportLeaving {
