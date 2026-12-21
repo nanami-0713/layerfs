@@ -55,8 +55,8 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "workspace",
     "status",
-    &[a("workspace", Text)],
-    &[opt("path", Text).redact_path()],
+    &[a("workspace", Text, "the Workspace name, as <sandbox>:<name> or host:<name>")],
+    &[opt("path", Text, "list only changes under this folder of the Workspace; it filters within the same bounded read").redact_path()],
     "a Workspace's uncommitted changes, and whether its Branch moved",
     run,
 )

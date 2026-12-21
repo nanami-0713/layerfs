@@ -35,11 +35,24 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "workspace",
     "commit",
-    &[a("workspace", Text)],
+    &[a(
+        "workspace",
+        Text,
+        "the Workspace name, as <sandbox>:<name> or host:<name>",
+    )],
     &[
         MESSAGE,
-        opt("expected", Name).commit_id(),
-        opt("force", Bool),
+        opt(
+            "expected",
+            Name,
+            "refuse `Conflict` unless the Branch's head is this Commit",
+        )
+        .commit_id(),
+        opt(
+            "force",
+            Bool,
+            "commit over a head that moved since the mount instead of merging with it",
+        ),
     ],
     "commit a Workspace's changes to its Branch",
     run,

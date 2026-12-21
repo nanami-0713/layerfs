@@ -36,9 +36,14 @@ pub(crate) const CALL: Call = call(
     "list",
     &[],
     &[
-        opt("store", Name),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt("store", Name, "list only this Store's projects"),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the filters only",
+        )
+        .redact(),
     ],
     "every project in the home, or one Store's",
     run,

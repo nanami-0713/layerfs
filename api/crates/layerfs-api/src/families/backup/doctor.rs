@@ -15,7 +15,7 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "backup",
     "doctor",
-    &[a("bucket", Name)],
+    &[a("bucket", Name, "the backup bucket name")],
     &[],
     "check a bucket: it answers a signed request with its saved key",
     run,

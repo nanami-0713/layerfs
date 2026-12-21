@@ -13,8 +13,11 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "machine",
     "log",
-    &[a("machine", Name)],
-    &[opt("limit", Int), opt("cursor", Text).redact()],
+    &[a("machine", Name, "the machine name")],
+    &[
+        opt("limit", Int, "at most this many lines"),
+        opt("cursor", Text, "a page's next_cursor: the lines before it").redact(),
+    ],
     "a machine's worker log: its last lines, then the lines before a cursor",
     run,
 )

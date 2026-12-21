@@ -30,7 +30,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "store",
     "upgrade",
-    &[a("store", Name)],
+    &[a("store", Name, "the Store name")],
     &[PROGRESS],
     "bring an older Store to the latest format, in place",
     run,

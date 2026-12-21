@@ -62,7 +62,11 @@ pub(crate) const CALL: Call = call(
     "store",
     "list",
     &[],
-    &[opt("machine", Name)],
+    &[opt(
+        "machine",
+        Name,
+        "only the sqlite Stores on this machine",
+    )],
     "every Store, from the home's records",
     run,
 )

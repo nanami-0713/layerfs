@@ -42,8 +42,20 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "commit",
     "get",
-    &[a("project", Project), a("commit", Name).commit_id()],
-    &[opt("branch", Name)],
+    &[
+        a("project", Project, "the project, as <store>/<project>"),
+        a(
+            "commit",
+            Name,
+            "the Commit id or prefix of 8 or more characters",
+        )
+        .commit_id(),
+    ],
+    &[opt(
+        "branch",
+        Name,
+        "refuse unless the Commit is in this Branch's history",
+    )],
     "one Commit, by its id or a prefix of 8 or more characters",
     run,
 )

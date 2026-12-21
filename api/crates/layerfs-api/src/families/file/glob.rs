@@ -2,7 +2,7 @@
 use super::text;
 use crate::dispatch::guard::scope::Rule;
 use crate::dispatch::table::Kind::{Int, Json, Name, Project, Text};
-use crate::dispatch::table::{a, call, opt, Call};
+use crate::dispatch::table::{a, call, opt, Call, JsonShape};
 use crate::dispatch::{Context, Form, Paging, Part};
 use layerfs_home::reply::outcome::{refused, Outcome};
 use layerfs_protocol::sdk::SdkValue;
@@ -30,17 +30,43 @@ pub(crate) const CALL: Call = call(
     "file",
     "glob",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("pattern", Text).redact(),
-        opt("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("pattern", Text, "the glob pattern to match").redact(),
+        opt(
+            "path",
+            Text,
+            "the folder path to search under (defaults to /)",
+        )
+        .redact_path(),
     ],
     &[
-        opt("patterns", Json).redact(),
-        opt("exclude", Text).redact(),
-        opt("at", Name).commit_id(),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt(
+            "patterns",
+            Json,
+            "more globs, given as extra positionals in the CLI; a path matches when any glob does",
+        )
+        .json_shape(JsonShape::StringList)
+        .redact(),
+        opt(
+            "exclude",
+            Text,
+            "a glob of paths to leave out, such as node_modules",
+        )
+        .redact(),
+        opt(
+            "at",
+            Name,
+            "read as of this Commit: a full id, or a prefix of 8 or more characters",
+        )
+        .commit_id(),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the pinned Commit and the filters",
+        )
+        .redact(),
     ],
     "paths under a folder that match a glob",
     run,

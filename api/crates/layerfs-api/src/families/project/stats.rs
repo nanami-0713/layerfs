@@ -27,11 +27,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "project",
     "stats",
-    &[a("project", Project)],
+    &[a("project", Project, "the project, as <store>/<project>")],
     &[
-        opt("branch", Name),
-        opt("at", Name).commit_id(),
-        opt("path", Text).redact_path(),
+        opt("branch", Name, "the Branch counted"),
+        opt("at", Name, "read as of this Commit: a full id, or a prefix of 8 or more characters").commit_id(),
+        opt("path", Text, "count only what is below this folder, or this one file or symlink: an absolute path in the project; size is then the summed length of its files").redact_path(),
     ],
     "entry counts and size of the tree at a Branch's head or a Commit",
     run,

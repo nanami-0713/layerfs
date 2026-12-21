@@ -57,7 +57,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "images",
-    &[a("machine", Name)],
+    &[a("machine", Name, "the machine name")],
     &[],
     "the Sandbox images a machine holds",
     run,

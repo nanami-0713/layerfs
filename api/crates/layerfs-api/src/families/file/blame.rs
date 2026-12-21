@@ -40,14 +40,19 @@ pub(crate) const CALL: Call = call(
     "file",
     "blame",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("path", Text, "the absolute path within the Branch").redact_path(),
     ],
     &[
-        opt("at", Name).commit_id(),
-        opt("line", Int),
-        opt("limit", Int),
+        opt(
+            "at",
+            Name,
+            "read as of this Commit: a full id, or a prefix of 8 or more characters",
+        )
+        .commit_id(),
+        opt("line", Int, "the first line, 1-based"),
+        opt("limit", Int, "the most lines, 1 to 2000"),
     ],
     "the Commit that last changed each line of a text file",
     run,

@@ -30,7 +30,15 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "backup",
     "restore",
-    &[a("bucket", Name), a("file", Name), a("store", Name)],
+    &[
+        a("bucket", Name, "the backup bucket name"),
+        a(
+            "file",
+            Name,
+            "the backup file name in the bucket to restore from",
+        ),
+        a("store", Name, "the new Store name to restore into"),
+    ],
     &[PROGRESS],
     "restore a Store file from a bucket as a sqlite Store on this computer",
     run,

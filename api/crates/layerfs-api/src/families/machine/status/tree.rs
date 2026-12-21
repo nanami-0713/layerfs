@@ -18,8 +18,12 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "machine",
     "tree",
-    &[a("machine", Name)],
-    &[opt("full", Bool)],
+    &[a("machine", Name, "the machine name")],
+    &[opt(
+        "full",
+        Bool,
+        "every level below; else the machine and what is directly on it",
+    )],
     "a machine and what is on it, from the records; with --full, every level below",
     run,
 )

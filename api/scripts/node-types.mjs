@@ -33,10 +33,7 @@ function argument(spec, arg) {
 function option(spec, opt) {
   let type = opt.kind === "function" ? FUNCTION[opt.name] : ARGUMENT[opt.kind];
   if (opt.kind === "text" && opt.repeat) type = "string | readonly string[]";
-  // The call table exposes these lists as JSON; file.grep's paths and
-  // file.glob's patterns accept only strings.
-  const strings = { grep: "paths", glob: "patterns" };
-  if (spec.family === "file" && strings[spec.call] === opt.name && opt.kind === "json") {
+  if (opt.kind === "json" && opt.json_shape === "string_list") {
     type = "readonly string[]";
   }
   if (!type) throw new Error(`${spec.family}.${spec.call}: no type for option "${opt.name}" of kind "${opt.kind}"`);
@@ -143,15 +140,19 @@ export interface CallForm {
   long: readonly string[];
   parts?: { readonly [key: string]: CallForm | { scalar: string } };
 }
-/** One positional or option; \`shell\` is the flag of a secret option the shell reads from stdin,
- * \`repeat\` marks an option the shell takes more than once, \`required\` an option that must be given. */
+/** One positional or option; \`help\` describes it, \`shell\` is the flag of a secret option the shell reads from stdin,
+ * \`repeat\` marks an option the shell takes more than once, \`required\` an option that must be given,
+ * \`commit_id\` marks an argument that refuses an empty string, and \`json_shape\` names the structured shape of a JSON argument. */
 export interface CallArg {
   name: string;
   kind: string;
   optional: boolean;
+  help: string;
   shell?: string;
   repeat?: boolean;
   required?: boolean;
+  commit_id?: boolean;
+  json_shape?: string;
 }
 /** One progress phase of a call (\`form.phases\`), in order. */
 export interface CallPhase {

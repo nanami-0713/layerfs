@@ -15,7 +15,7 @@ const FORM: Form = Form::of(&[], &["ok", "left"], &["ok", "outcome", "store", "l
 pub(crate) const CALL: Call = call(
     "store",
     "remove",
-    &[a("store", Name)],
+    &[a("store", Name, "the Store name")],
     &[],
     "delete a sqlite Store with every project in it",
     run,

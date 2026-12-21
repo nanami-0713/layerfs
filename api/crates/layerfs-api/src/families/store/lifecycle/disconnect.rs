@@ -14,7 +14,7 @@ const FORM: Form = Form::of(&["ok"], &[], &["ok", "outcome", "store"]);
 pub(crate) const CALL: Call = call(
     "store",
     "disconnect",
-    &[a("store", Name)],
+    &[a("store", Name, "the Store name")],
     &[],
     "forget a PostgreSQL Store, its saved login and its attachments; its data stays",
     run,

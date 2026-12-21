@@ -236,13 +236,13 @@ and, when it lists sections, `with` (an array of their names).
 | Kind | Accepted | Notes |
 | --- | --- | --- |
 | `Project` | string | `<store>/<project>` |
-| `Name`, `Text` | string | |
+| `Name`, `Text` | string | Commit-id arguments (`commit_id: true`) require `minLength: 1` and refuse empty strings |
 | `Int` | integer, or decimal string | a string keeps a whole number beyond ±(2^53−1) exact; a JSON number outside it is refused, not rounded |
-| `Size` | integer, or string | `512M`, `8G` |
+| `Size` | non-negative integer, or string | `512M`, `8G`; validated against the [same `size` grammar as the Rust API](../../../../api/crates/layerfs-api/src/dispatch/guard/arguments.rs) |
 | `Bool` | boolean | |
 | `Image` | string | a sha256: image digest, a Docker image id, or a Docker reference such as `postgres:17-bookworm`; text consisting only of Unicode whitespace is refused using the [same rule as the Rust API](../../../../api/crates/layerfs-api/src/dispatch/guard/arguments.rs) |
 | `Content` | string, or `{ "base64": "..." }` | bytes on the wire |
-| `Json` | any JSON value | nested `{ "base64": … }` content is read as bytes by the library |
+| `Json` | structured JSON shape declared by `json_shape` | `string_list` (`string[]`), `string_map` (`Record<string, string>`), `file_changes` (unified diff string or change record list), or `merge_units` (list of glob strings or `{ name, patterns }`); every parameter description comes directly from `layerfs.table` |
 
 Results are the answer as one JSON text block: `Buffer`s become
 `{ "base64": "..." }`, and a whole number outside ±(2^53−1) becomes

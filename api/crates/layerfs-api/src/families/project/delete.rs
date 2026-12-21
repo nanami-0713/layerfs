@@ -18,7 +18,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "project",
     "delete",
-    &[a("project", Project)],
+    &[a("project", Project, "the project, as <store>/<project>")],
     &[],
     "retire one project in its Store and remove its home entry",
     run,

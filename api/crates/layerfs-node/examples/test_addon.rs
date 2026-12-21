@@ -15,7 +15,7 @@ const CALLS: &[Call] = &[
     entry(
         "probe",
         "wait",
-        &[a("release", Kind::Text)],
+        &[a("release", Kind::Text, "path to the test-owned release file")],
         &[PROGRESS],
         "wait for a test-owned release file",
         |ctx, args| {

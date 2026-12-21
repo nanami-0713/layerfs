@@ -57,7 +57,7 @@ const PARTS: [&str; 6] = [
 pub(crate) const CALL: Call = call(
     "machine",
     "stats",
-    &[a("machine", Name)],
+    &[a("machine", Name, "the machine name")],
     &[],
     "a machine's observed processors, memory and data disk, its Stores' sizes and live Sandboxes",
     run,

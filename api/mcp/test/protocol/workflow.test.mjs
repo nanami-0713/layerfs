@@ -129,10 +129,52 @@ test("a real workflow, refusals, progress, scope and the two profiles", async ()
     assert.deepEqual(Object.keys(long).slice(-4), ["bundle", "daemon", "cache", "tree"]);
     assert.ok(long.tree.machines.some((machine) => machine.machine === hostMachine));
     assert.ok(long.tree.stores.some((store) => store.store === "shop" && store.machine === hostMachine));
-    // a section the entry does not list is the library's refusal, in its shape
-    const unlisted = (await call(server.client, "home_get", { with: ["live"] })).result;
-    assert.equal(unlisted.isError, true);
-    assert.deepEqual(Object.keys(JSON.parse(unlisted.content[0].text)), ["error", "message"]);
+    // an unlisted or duplicate `with` section is a schema mismatch (-32602), never reaching the library
+    await assert.rejects(
+      server.client.callTool({ name: "home_get", arguments: { with: ["live"] } }),
+      (error) => error.code === -32602 && /unknown section "live"/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "home_get", arguments: { with: ["tree", "tree"] } }),
+      (error) => error.code === -32602 && /repeats section "tree"/.test(error.message),
+    );
+    // missing required options, malformed JSON shapes, invalid size strings, and empty commit_id are all -32602
+    await assert.rejects(
+      server.client.callTool({ name: "file_edit", arguments: { project: "shop/api", branch: "feat", path: "/new.txt", new_string: "x" } }),
+      (error) => error.code === -32602 && /required option "old_string"/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "file_edit", arguments: { project: "shop/api", branch: "feat", path: "/new.txt", old_string: "x" } }),
+      (error) => error.code === -32602 && /required option "new_string"/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "workspace_exec", arguments: { workspace: "host:dev", command: "true", env: ["A=1"] } }),
+      (error) => error.code === -32602 && /object mapping names to strings/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "file_glob", arguments: { project: "shop/api", branch: "feat", pattern: "*.txt", patterns: "not-a-list" } }),
+      (error) => error.code === -32602 && /array of strings/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "file_grep", arguments: { project: "shop/api", branch: "feat", pattern: "hello", paths: [123] } }),
+      (error) => error.code === -32602 && /array of strings/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "file_apply", arguments: { project: "shop/api", branch: "feat", changes: [{ op: "bogus" }] } }),
+      (error) => error.code === -32602 && /"changes"\[0\]\.op/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "branch_merge", arguments: { project: "shop/api", branch: "feat", from: "main", units: [{ name: "a" }] } }),
+      (error) => error.code === -32602 && /"units"\[0\]\.patterns/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "machine_create", arguments: { name: "dev", platform: "lima", memory: "8Q" } }),
+      (error) => error.code === -32602 && /size/.test(error.message),
+    );
+    await assert.rejects(
+      server.client.callTool({ name: "file_read", arguments: { project: "shop/api", branch: "feat", path: "/new.txt", at: "" } }),
+      (error) => error.code === -32602 && /must not be empty/.test(error.message),
+    );
     await assert.rejects(
       server.client.callTool({ name: "home_get", arguments: { detail: "yes" } }),
       (error) => error.code === -32602 && /detail.*must be true or false/.test(error.message),

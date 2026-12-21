@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { table } from "@layerfs/node";
 import { ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import { bucketOf, check, tools } from "../../src/profiles.js";
-import { toolsOf } from "../../src/tools.js";
+import { SIZE, toolsOf } from "../../src/tools.js";
 import { document, render, splice } from "../../../scripts/mcp-profiles.mjs";
 
 const nameOf = (spec) => `${spec.family}.${spec.call}`;
@@ -69,11 +69,57 @@ test("every generated tool is a valid MCP tool with the table's arguments and op
     for (const hidden of ["on_progress", "stdout", "stderr", "stream", "signal"]) {
       assert.ok(!properties.includes(hidden), `${tool.name} exposes ${hidden}`);
     }
-    for (const property of Object.values(tool.inputSchema.properties)) {
-      const any = property.type === undefined && property.oneOf === undefined;
-      assert.ok(any ? /any JSON value/.test(property.description ?? "") : true, JSON.stringify(property));
+    for (const [propName, property] of Object.entries(tool.inputSchema.properties)) {
+      assert.ok(
+        typeof property.description === "string" && property.description.trim().length > 0,
+        `${tool.name}.${propName} must have a non-empty description`,
+      );
+      assert.ok(
+        property.type !== undefined || property.oneOf !== undefined,
+        `${tool.name}.${propName} must have a typed schema: ${JSON.stringify(property)}`,
+      );
+    }
+    for (const entry of [...spec.args, ...visible]) {
+      const property = tool.inputSchema.properties[entry.name];
+      assert.equal(property.description, entry.help, `${tool.name}.${entry.name} description matches table help`);
+      if (entry.commit_id) {
+        assert.equal(property.minLength, 1, `${tool.name}.${entry.name} commit_id requires minLength: 1`);
+      }
+      if (entry.kind === "size") {
+        assert.deepEqual(property.oneOf, [
+          { type: "integer", minimum: 0 },
+          { type: "string", pattern: SIZE.source },
+        ]);
+      }
     }
   }
+
+  const byName = new Map(generated.map((tool) => [tool.name, tool]));
+  const globPatterns = byName.get("file_glob").inputSchema.properties.patterns;
+  assert.equal(globPatterns.type, "array");
+  assert.deepEqual(globPatterns.items, { type: "string" });
+
+  const grepPaths = byName.get("file_grep").inputSchema.properties.paths;
+  assert.equal(grepPaths.type, "array");
+  assert.deepEqual(grepPaths.items, { type: "string" });
+
+  const execEnv = byName.get("workspace_exec").inputSchema.properties.env;
+  assert.equal(execEnv.type, "object");
+  assert.deepEqual(execEnv.additionalProperties, { type: "string" });
+
+  const applyChanges = byName.get("file_apply").inputSchema.properties.changes;
+  assert.equal(applyChanges.oneOf[0].type, "string");
+  assert.equal(applyChanges.oneOf[1].type, "array");
+  assert.equal(applyChanges.oneOf[1].items.type, "object");
+  assert.deepEqual(applyChanges.oneOf[1].items.required, ["op"]);
+  assert.equal(applyChanges.oneOf[1].items.additionalProperties, false);
+
+  const mergeUnits = byName.get("branch_merge").inputSchema.properties.units;
+  assert.equal(mergeUnits.type, "array");
+  assert.equal(mergeUnits.items.oneOf[0].type, "string");
+  assert.equal(mergeUnits.items.oneOf[1].type, "object");
+  assert.deepEqual(mergeUnits.items.oneOf[1].required, ["name", "patterns"]);
+  assert.equal(mergeUnits.items.oneOf[1].additionalProperties, false);
 });
 
 test("the page's generated profile table is what the table and buckets give", () => {

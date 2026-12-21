@@ -54,10 +54,15 @@ pub(crate) const CALL: Call = call(
     "list",
     &[],
     &[
-        opt("project", Project),
-        opt("machine", Name),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt("project", Project, "list only this project's Sandboxes"),
+        opt("machine", Name, "list only the Sandboxes on this machine"),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the filters",
+        )
+        .redact(),
     ],
     "every Sandbox in the home, or one project's or one machine's",
     run,

@@ -19,8 +19,19 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "workspace",
     "unmount",
-    &[a("workspace", Text)],
-    &[opt("discard", Bool), opt("force", Bool)],
+    &[a(
+        "workspace",
+        Text,
+        "the Workspace name, as <sandbox>:<name> or host:<name>",
+    )],
+    &[
+        opt("discard", Bool, "drop its uncommitted changes"),
+        opt(
+            "force",
+            Bool,
+            "cancel its running commands and abort its connection",
+        ),
+    ],
     "end a Workspace",
     run,
 )

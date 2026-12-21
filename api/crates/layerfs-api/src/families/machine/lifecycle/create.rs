@@ -32,13 +32,28 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "create",
-    &[a("name", Name), a("platform", Name)],
     &[
-        opt("cpus", Int),
-        opt("memory", Size),
-        opt("disk", Size),
-        opt("image", Text),
-        opt("os_image", Text),
+        a("name", Name, "the new machine name"),
+        a(
+            "platform",
+            Name,
+            "the machine platform (such as lima or docker)",
+        ),
+    ],
+    &[
+        opt("cpus", Int, "its processors"),
+        opt("memory", Size, "its memory"),
+        opt("disk", Size, "its data disk"),
+        opt(
+            "image",
+            Text,
+            "the Sandbox image its Sandboxes run: a digest or a file",
+        ),
+        opt(
+            "os_image",
+            Text,
+            "the VM's OS image or prepared machine image; stock for the provider's own",
+        ),
         PROGRESS,
     ],
     "create a VM machine (lima, apple-container) and start it",

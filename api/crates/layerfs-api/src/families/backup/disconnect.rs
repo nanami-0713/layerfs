@@ -18,7 +18,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "backup",
     "disconnect",
-    &[a("bucket", Name)],
+    &[a("bucket", Name, "the backup bucket name")],
     &[],
     "forget a bucket; its files stay",
     run,

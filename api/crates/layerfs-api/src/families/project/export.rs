@@ -27,12 +27,12 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "project",
     "export",
-    &[a("project", Project), a("destination", Text)],
+    &[a("project", Project, "the project, as <store>/<project>"), a("destination", Text, "the host destination directory to export the snapshot into")],
     &[
-        opt("branch", Name),
-        opt("at", Name).commit_id(),
-        opt("path", Text).redact_path(),
-        opt("build_against", Name),
+        opt("branch", Name, "the Branch exported"),
+        opt("at", Name, "export this Commit instead of the Branch's head: a full id, or a prefix of 8 or more characters").commit_id(),
+        opt("path", Text, "export only this folder, file or symlink: an absolute path in the project; a folder becomes the destination folder, a file or symlink the destination itself (absent)").redact_path(),
+        opt("build_against", Name, "give changed files fresh build times relative to this Commit or Layer id or prefix"),
         PROGRESS,
     ],
     "export a Branch's committed tree to a folder on this computer",

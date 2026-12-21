@@ -127,3 +127,113 @@ test("a decimal string reaches a real call and a non-safe JSON number is refused
     box.remove();
   }
 });
+
+test("readArguments validates required options, size grammar, commit_id, json_shape, and with sections", () => {
+  const find = (family, call) => table.find((entry) => entry.family === family && entry.call === call);
+
+  // Required options
+  const edit = find("file", "edit");
+  assert.throws(
+    () => readArguments(edit, { project: "shop/api", branch: "feat", path: "/a", new_string: "b" }),
+    (error) => error instanceof InvalidArguments && /required option "old_string"/.test(error.message),
+  );
+  assert.throws(
+    () => readArguments(edit, { project: "shop/api", branch: "feat", path: "/a", old_string: "a" }),
+    (error) => error instanceof InvalidArguments && /required option "new_string"/.test(error.message),
+  );
+
+  // Size grammar (matches Rust dispatch::guard::arguments::size)
+  const createMachine = find("machine", "create");
+  for (const ok of [0, 512, "0", "512", "64K", "64k", "512M", "8G", " 16g "]) {
+    assert.equal(readArguments(createMachine, { name: "vm", platform: "lima", memory: ok }).options.memory, ok);
+  }
+  for (const bad of [-1, 1.5, "", " ", "8Q", "8T", "-5M", "12MB", "99999999999999999999G", "9223372036854775808"]) {
+    assert.throws(
+      () => readArguments(createMachine, { name: "vm", platform: "lima", memory: bad }),
+      InvalidArguments,
+      `size ${JSON.stringify(bad)}`,
+    );
+  }
+
+  // Non-empty commit_id
+  const read = find("file", "read");
+  assert.throws(
+    () => readArguments(read, { project: "shop/api", branch: "feat", path: "/a", at: "" }),
+    (error) => error instanceof InvalidArguments && /must not be empty/.test(error.message),
+  );
+  assert.equal(readArguments(read, { project: "shop/api", branch: "feat", path: "/a", at: "abc12345" }).options.at, "abc12345");
+
+  // Structured JSON shapes
+  const glob = find("file", "glob");
+  assert.deepEqual(
+    readArguments(glob, { project: "shop/api", branch: "feat", pattern: "*.rs", patterns: ["src/**/*.rs"] }).options.patterns,
+    ["src/**/*.rs"],
+  );
+  for (const bad of ["src/*.rs", [1], { a: "b" }]) {
+    assert.throws(() => readArguments(glob, { project: "shop/api", branch: "feat", pattern: "*.rs", patterns: bad }), InvalidArguments);
+  }
+
+  const grep = find("file", "grep");
+  assert.deepEqual(
+    readArguments(grep, { project: "shop/api", branch: "feat", pattern: "foo", paths: ["/a.txt", "/b.txt"] }).options.paths,
+    ["/a.txt", "/b.txt"],
+  );
+  assert.throws(() => readArguments(grep, { project: "shop/api", branch: "feat", pattern: "foo", paths: "/a.txt" }), InvalidArguments);
+
+  const exec = find("workspace", "exec");
+  assert.deepEqual(
+    readArguments(exec, { workspace: "host:dev", command: "env", env: { FOO: "bar" } }).options.env,
+    { FOO: "bar" },
+  );
+  for (const bad of [["FOO=bar"], { FOO: 1 }, "FOO=bar"]) {
+    assert.throws(() => readArguments(exec, { workspace: "host:dev", command: "env", env: bad }), InvalidArguments);
+  }
+
+  const apply = find("file", "apply");
+  assert.equal(readArguments(apply, { project: "shop/api", branch: "feat", changes: "--- a/x\n+++ b/x\n" }).positionals[2], "--- a/x\n+++ b/x\n");
+  assert.deepEqual(
+    readArguments(apply, {
+      project: "shop/api",
+      branch: "feat",
+      changes: [{ op: "write", path: "/a.txt", content: { base64: "YQ==" }, mode: "0644" }],
+    }).positionals[2],
+    [{ op: "write", path: "/a.txt", content: { base64: "YQ==" }, mode: "0644" }],
+  );
+  for (const bad of [
+    123,
+    ["not-an-object"],
+    [{ op: "write", bogus: 1 }],
+    [{ op: "unknown", path: "/a" }],
+    [{ op: "patch", action: "invalid" }],
+    [{ op: "write", path: "/a", content: { base64: "not base64!" } }],
+  ]) {
+    assert.throws(() => readArguments(apply, { project: "shop/api", branch: "feat", changes: bad }), InvalidArguments);
+  }
+
+  const merge = find("branch", "merge");
+  assert.deepEqual(
+    readArguments(merge, {
+      project: "shop/api",
+      branch: "feat",
+      from: "main",
+      units: ["src/**", { name: "docs", patterns: ["docs/**"] }],
+    }).options.units,
+    ["src/**", { name: "docs", patterns: ["docs/**"] }],
+  );
+  for (const bad of ["src/**", [1], [{ name: "docs" }], [{ name: "docs", patterns: [1] }], [{ name: "docs", patterns: [], extra: true }]]) {
+    assert.throws(() => readArguments(merge, { project: "shop/api", branch: "feat", from: "main", units: bad }), InvalidArguments);
+  }
+
+  // `with` section enum and uniqueness
+  const homeGet = find("home", "get");
+  assert.deepEqual(readArguments(homeGet, { with: ["tree", "platforms"] }).options.with, ["tree", "platforms"]);
+  assert.throws(
+    () => readArguments(homeGet, { with: ["live"] }),
+    (error) => error instanceof InvalidArguments && /unknown section "live"/.test(error.message),
+  );
+  assert.throws(
+    () => readArguments(homeGet, { with: ["tree", "tree"] }),
+    (error) => error instanceof InvalidArguments && /repeats section "tree"/.test(error.message),
+  );
+});
+

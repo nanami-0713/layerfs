@@ -20,8 +20,8 @@ use {layerfs_protocol::StoreKind, layerfs_store::admin::record::store::StoreReco
 pub(crate) const CALL: Call = call(
     "store",
     "doctor",
-    &[a("store", Name)],
-    &[opt("machine", Name), opt("full", Bool), PROGRESS],
+    &[a("store", Name, "the Store name")],
+    &[opt("machine", Name, "also check a PostgreSQL Store's reach from this attached machine"), opt("full", Bool, "every level below, each node with its own check; else the node and its direct children"), PROGRESS],
     "check a Store, then each of its projects; with --full, every level below",
     run,
 )

@@ -145,7 +145,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "store",
     "get",
-    &[a("store", Name)],
+    &[a("store", Name, "the Store name")],
     &[],
     "a Store's record and state",
     run,

@@ -29,11 +29,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "branch",
     "publish",
-    &[a("project", Project), a("branch", Name)],
+    &[a("project", Project, "the project, as <store>/<project>"), a("branch", Name, "the Branch to publish to main")],
     &[
-        opt("at", Name).commit_id(),
-        opt("expected", Name).commit_id(),
-        opt("force", Bool),
+        opt("at", Name, "publish this Commit instead of the Branch's head: a full id, or a prefix of 8 or more characters").commit_id(),
+        opt("expected", Name, "refuse `Conflict` unless main's head is this Commit").commit_id(),
+        opt("force", Bool, "publish over what main gained since the Branch forked"),
     ],
     "a Branch's head or Commit as main's next head, refusing a stale base",
     run,

@@ -8,7 +8,7 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "project",
     "verify",
-    &[a("project", Project)],
+    &[a("project", Project, "the project, as <store>/<project>")],
     &[PROGRESS],
     "audit the project's history and the objects its live heads reach",
     run,

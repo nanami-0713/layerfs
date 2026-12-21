@@ -2,7 +2,7 @@
 use super::text;
 use crate::dispatch::guard::scope::Rule;
 use crate::dispatch::table::Kind::{Bool, Int, Json, Name, Project, Text};
-use crate::dispatch::table::{a, call, opt, Call};
+use crate::dispatch::table::{a, call, opt, Call, JsonShape};
 use crate::dispatch::{Context, Form, Paging, Part};
 use layerfs_home::reply::outcome::{refused, Outcome};
 use layerfs_protocol::sdk::SdkValue;
@@ -34,25 +34,81 @@ pub(crate) const CALL: Call = call(
     "file",
     "grep",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("pattern", Text).redact(),
-        opt("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a(
+            "pattern",
+            Text,
+            "the regular expression or literal text to search for",
+        )
+        .redact(),
+        opt(
+            "path",
+            Text,
+            "the file or folder path to search under (defaults to /)",
+        )
+        .redact_path(),
     ],
     &[
-        opt("include", Text).redact(),
-        opt("exclude", Text).redact(),
-        opt("ignore_case", Bool),
-        opt("fixed", Bool),
-        opt("after_context", Int),
-        opt("before_context", Int),
-        opt("context", Int),
-        opt("files_only", Bool),
-        opt("count", Bool),
-        opt("paths", Json).redact(),
-        opt("at", Name).commit_id(),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt(
+            "include",
+            Text,
+            "search only paths that match this glob, such as *.ts",
+        )
+        .redact(),
+        opt(
+            "exclude",
+            Text,
+            "a glob of paths to leave out, such as node_modules",
+        )
+        .redact(),
+        opt("ignore_case", Bool, "match letters of either case (-i)"),
+        opt("fixed", Bool, "match literal text"),
+        opt(
+            "after_context",
+            Int,
+            "lines after each match (0 to 2000, -A)",
+        ),
+        opt(
+            "before_context",
+            Int,
+            "lines before each match (0 to 2000, -B)",
+        ),
+        opt(
+            "context",
+            Int,
+            "lines on both sides of each match (0 to 2000, -C)",
+        ),
+        opt("files_only", Bool, "list each matching path once"),
+        opt(
+            "count",
+            Bool,
+            "return a count of matching lines per matching path",
+        ),
+        opt(
+            "paths",
+            Json,
+            "additional absolute roots, given as extra positionals in the CLI",
+        )
+        .json_shape(JsonShape::StringList)
+        .redact(),
+        opt(
+            "at",
+            Name,
+            "read as of this Commit: a full id, or a prefix of 8 or more characters",
+        )
+        .commit_id(),
+        opt(
+            "limit",
+            Int,
+            "the most matching lines in one page, 1 to 1000",
+        ),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the pinned Commit and the filters",
+        )
+        .redact(),
     ],
     "search files and folders for lines matching a regular expression or literal text",
     run,

@@ -17,7 +17,11 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "workspace",
     "doctor",
-    &[a("workspace", Text)],
+    &[a(
+        "workspace",
+        Text,
+        "the Workspace name, as <sandbox>:<name> or host:<name>",
+    )],
     &[PROGRESS],
     "check one Workspace: its daemon lists it, its root answers and no outcome is uncertain",
     run,

@@ -30,14 +30,24 @@ pub(crate) const CALL: Call = call(
     "file",
     "list",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("path", Text, "the absolute path within the Branch").redact_path(),
     ],
     &[
-        opt("at", Name).commit_id(),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt(
+            "at",
+            Name,
+            "read as of this Commit: a full id, or a prefix of 8 or more characters",
+        )
+        .commit_id(),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the pinned Commit and the filters",
+        )
+        .redact(),
     ],
     "a folder's entries",
     run,

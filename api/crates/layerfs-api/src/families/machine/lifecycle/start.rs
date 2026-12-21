@@ -25,7 +25,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "start",
-    &[a("machine", Name)],
+    &[a("machine", Name, "the machine name")],
     &[PROGRESS],
     "start a stopped machine and its worker; a running one answers at once",
     run,

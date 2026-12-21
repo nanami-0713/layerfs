@@ -3,7 +3,7 @@ use super::write::{EXPECTED, UNCHANGED_SINCE};
 use super::{guard, text};
 use crate::dispatch::guard::scope::Rule;
 use crate::dispatch::table::Kind::{Json, Name, Project};
-use crate::dispatch::table::{a, call, Call, MESSAGE};
+use crate::dispatch::table::{a, call, Call, JsonShape, MESSAGE};
 use crate::dispatch::{Context, Form, Policy};
 use layerfs_home::reply::outcome::{refused, Outcome};
 use layerfs_protocol::sdk::{SdkRefusal, SdkValue};
@@ -41,7 +41,16 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "file",
     "apply",
-    &[a("project", Project), a("branch", Name), a("changes", Json)],
+    &[
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a(
+            "changes",
+            Json,
+            "a unified diff string or a list of file change records",
+        )
+        .json_shape(JsonShape::FileChanges),
+    ],
     &[EXPECTED, UNCHANGED_SINCE, MESSAGE],
     "apply a unified diff or a list of changes; one Commit, all or none",
     run,

@@ -14,9 +14,26 @@
 //            progress notifications).
 
 const WHOLE = /^-?[0-9]+$/;
+// Matches Rust's dispatch::guard::arguments::size grammar (optional whitespace, digits, optional K/M/G unit).
+export const SIZE = /^\s*[0-9]+[KkMmGg]?\s*$/;
 // Rust's str::trim uses Unicode White_Space. Explicit ranges also work
 // in JSON Schema validators that compile patterns without Unicode mode.
 export const NONBLANK_IMAGE = /[^\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
+export const CHANGE_OPS = ["write", "edit", "patch", "mkdir", "chmod", "rm", "cp", "mv"];
+export const PATCH_ACTIONS = ["modify", "add", "delete"];
+
+const CONTENT_SCHEMA = {
+  oneOf: [
+    { type: "string" },
+    {
+      type: "object",
+      properties: { base64: { type: "string" } },
+      required: ["base64"],
+      additionalProperties: false,
+    },
+  ],
+};
 
 const COMMON = {
   project: {
@@ -36,22 +53,73 @@ const COMMON = {
     description: "a sha256: image digest, a Docker image id, or a Docker reference such as postgres:17-bookworm",
   },
   size: {
-    oneOf: [{ type: "integer" }, { type: "string", minLength: 1 }],
+    oneOf: [
+      { type: "integer", minimum: 0 },
+      { type: "string", pattern: SIZE.source },
+    ],
     description: "a size in bytes, or text such as \"512M\" or \"8G\"",
   },
   content: {
-    oneOf: [
-      { type: "string" },
-      {
-        type: "object",
-        properties: { base64: { type: "string" } },
-        required: ["base64"],
-        additionalProperties: false,
-      },
-    ],
+    ...CONTENT_SCHEMA,
     description: "text, or bytes as { \"base64\": \"...\" }",
   },
   json: { description: "any JSON value; nested { \"base64\": \"...\" } content is read as bytes by the library" },
+};
+
+const JSON_SHAPES = {
+  string_list: {
+    type: "array",
+    items: { type: "string" },
+  },
+  string_map: {
+    type: "object",
+    additionalProperties: { type: "string" },
+  },
+  file_changes: {
+    oneOf: [
+      { type: "string" },
+      {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            op: { type: "string", enum: CHANGE_OPS },
+            action: { type: "string", enum: PATCH_ACTIONS },
+            patch: { type: "string" },
+            path: { type: "string" },
+            from: { type: "string" },
+            to: { type: "string" },
+            overwrite: { type: "boolean" },
+            content: CONTENT_SCHEMA,
+            old_string: { type: "string" },
+            new_string: { type: "string" },
+            replace_all: { type: "boolean" },
+            mode: { type: "string" },
+            recursive: { type: "boolean" },
+          },
+          required: ["op"],
+          additionalProperties: false,
+        },
+      },
+    ],
+  },
+  merge_units: {
+    type: "array",
+    items: {
+      oneOf: [
+        { type: "string" },
+        {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            patterns: { type: "array", items: { type: "string" } },
+          },
+          required: ["name", "patterns"],
+          additionalProperties: false,
+        },
+      ],
+    },
+  },
 };
 
 /**
@@ -82,21 +150,24 @@ export function visibleOptions(spec) {
   return spec.options.filter((option) => option.kind !== "function");
 }
 
-/** `workspace.exec`'s `env`: one object of names to text (call surface 2.0). */
-const EXEC_ENV = {
-  type: "object",
-  additionalProperties: { type: "string" },
-  description: "the command's environment variables, an object of names to text",
-};
-
 /** The JSON Schema property of one argument or option. */
 export function propertyOf(spec, entry) {
-  if (spec.family === "workspace" && spec.call === "exec" && entry.name === "env") return EXEC_ENV;
+  let base;
   if (entry.kind === "text" && entry.repeat) {
-    return { oneOf: [COMMON.text, { type: "array", minItems: 1, items: COMMON.text }] };
+    base = { oneOf: [COMMON.text, { type: "array", minItems: 1, items: COMMON.text }] };
+  } else if (entry.kind === "json" && entry.json_shape) {
+    base = JSON_SHAPES[entry.json_shape];
+    if (!base) throw new Error(`${spec.family}.${spec.call}: no schema for json_shape "${entry.json_shape}"`);
+  } else {
+    base = COMMON[entry.kind];
+    if (!base) throw new Error(`${spec.family}.${spec.call}: no schema for kind "${entry.kind}"`);
   }
-  const schema = COMMON[entry.kind];
-  if (!schema) throw new Error(`${spec.family}.${spec.call}: no schema for kind "${entry.kind}"`);
+  const schema = { ...base };
+  if (entry.commit_id && schema.type === "string") {
+    schema.minLength = 1;
+  }
+  const help = typeof entry.help === "string" && entry.help.trim().length > 0 ? entry.help : undefined;
+  if (help) schema.description = help;
   return schema;
 }
 

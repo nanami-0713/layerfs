@@ -18,10 +18,10 @@ fn never(_: &mut Context<'_>, _: &SdkValue) -> Result<SdkValue, layerfs_protocol
 const SECRET: Call = call(
     "made",
     "up",
-    &[a("name", Kind::Name)],
+    &[a("name", Kind::Name, "the resource name")],
     &[
-        opt("user", Kind::Name),
-        opt("password", Kind::Content)
+        opt("user", Kind::Name, "the user name"),
+        opt("password", Kind::Content, "the secret password")
             .redact()
             .from_stdin("--password-stdin"),
     ],

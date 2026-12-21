@@ -31,25 +31,30 @@ pub(super) const COMMITTED: Form = Form::of(
 );
 
 /// A write's head guard.
-pub(super) const EXPECTED: crate::dispatch::table::Arg = opt("expected", Name).commit_id();
+pub(super) const EXPECTED: crate::dispatch::table::Arg = opt(
+    "expected",
+    Name,
+    "refuse `Conflict` unless the Branch's head is this Commit",
+)
+.commit_id();
 
 /// A write's guard of the paths it changes: each as it was at this Commit.
 pub(super) const UNCHANGED_SINCE: crate::dispatch::table::Arg =
-    opt("unchanged_since", Name).commit_id();
+    opt("unchanged_since", Name, "refuse `Conflict` if a path this call changes differs at the head from this Commit, an id or a prefix of 8 or more characters in the Branch's history; a path absent at both is unchanged").commit_id();
 
 /// Its table entry.
 pub(crate) const CALL: Call = call(
     "file",
     "write",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("path", Text).redact_path(),
-        a("content", Content),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("path", Text, "the absolute path within the Branch").redact_path(),
+        a("content", Content, "the file content, as text or bytes"),
     ],
     &[
-        opt("mode", Text),
-        opt("create", Bool),
+        opt("mode", Text, "permission bits in octal, such as 0644, spelled as `file stat` answers them; a new file is 0644 and an existing one keeps its mode"),
+        opt("create", Bool, "refuse `Conflict` if the path exists at the head: write only a new file"),
         EXPECTED,
         UNCHANGED_SINCE,
         MESSAGE,

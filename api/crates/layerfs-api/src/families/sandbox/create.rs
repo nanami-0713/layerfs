@@ -33,11 +33,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "sandbox",
     "create",
-    &[a("name", Name)],
+    &[a("name", Name, "the new Sandbox name")],
     &[
-        opt("machine", Name),
-        opt("image", Image),
-        opt("workspaces", Int),
+        opt("machine", Name, "the machine to run on; default: this host's machine"),
+        opt("image", Image, "the image the Sandbox runs; default: the machine's own"),
+        opt("workspaces", Int, "the Workspaces each of its daemons holds at most, 1 to 256; default: its machine's, else 16"),
         PROGRESS,
     ],
     "start a named Sandbox on a machine; mounts start each project's Store daemon in it",

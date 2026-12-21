@@ -57,13 +57,29 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "sandbox",
     "files",
-    &[a("sandbox", Name), opt("path", Text).redact_path()],
     &[
-        opt("depth", Int),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
-        opt("byte_offset", Int),
-        opt("byte_length", Int),
+        a("sandbox", Name, "the Sandbox name"),
+        opt(
+            "path",
+            Text,
+            "the directory path inside the Sandbox to list (defaults to /)",
+        )
+        .redact_path(),
+    ],
+    &[
+        opt(
+            "depth",
+            Int,
+            "how many levels of a folder a page walks, 1 to 32",
+        ),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt("cursor", Text, "the `next_cursor` of the page before").redact(),
+        opt("byte_offset", Int, "where a file's window starts"),
+        opt(
+            "byte_length",
+            Int,
+            "the window's length in bytes, at most 1048576",
+        ),
     ],
     "a Sandbox's files: its roots, one page of a folder, or one byte window of a file",
     run,

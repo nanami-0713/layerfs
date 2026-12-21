@@ -32,8 +32,8 @@ pub use dispatch::run::entry::{
 };
 pub use dispatch::{
     asks_detail, close, guide, home, json, size, Arg, Asked, Call, CallRef, Calls, Client, Context,
-    Families, Family, Form, Kind, Paging, Part, Phase, Place, Policy, Profile, Redact, Run, Scope,
-    Section, CALLER, DETAIL, WITH,
+    Families, Family, Form, JsonShape, Kind, Paging, Part, Phase, Place, Policy, Profile, Redact,
+    Run, Scope, Section, CALLER, DETAIL, WITH,
 };
 pub use families::families;
 pub use layerfs_home::names;

@@ -26,11 +26,29 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "workspace",
     "changes",
-    &[a("workspace", Text)],
+    &[a(
+        "workspace",
+        Text,
+        "the Workspace name, as <sandbox>:<name> or host:<name>",
+    )],
     &[
-        opt("path", Text).redact_path(),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt(
+            "path",
+            Text,
+            "list only changes under this folder of the Workspace; it filters within each page",
+        )
+        .redact_path(),
+        opt(
+            "limit",
+            Int,
+            "the most overlay rows one page reads, 1 to 1000",
+        ),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the Workspace and `--path`",
+        )
+        .redact(),
     ],
     "every uncommitted change of a Workspace, one page at a time",
     run,

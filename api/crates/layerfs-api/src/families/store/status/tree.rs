@@ -15,8 +15,12 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "store",
     "tree",
-    &[a("store", Name)],
-    &[opt("full", Bool)],
+    &[a("store", Name, "the Store name")],
+    &[opt(
+        "full",
+        Bool,
+        "every level below: a project has nothing under it, so the same nodes",
+    )],
     "a Store and its projects, from the records",
     run,
 )

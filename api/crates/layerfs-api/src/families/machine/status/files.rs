@@ -57,13 +57,21 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "files",
-    &[a("machine", Name), opt("path", Text).redact_path()],
     &[
-        opt("depth", Int),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
-        opt("byte_offset", Int),
-        opt("byte_length", Int),
+        a("machine", Name, "the machine name"),
+        opt(
+            "path",
+            Text,
+            "the directory path on the machine to list (defaults to /)",
+        )
+        .redact_path(),
+    ],
+    &[
+        opt("depth", Int, "how many levels of a folder a page walks"),
+        opt("limit", Int, "at most this many entries"),
+        opt("cursor", Text, "a page's next_cursor: the entries after it").redact(),
+        opt("byte_offset", Int, "where a file window starts"),
+        opt("byte_length", Int, "at most this many bytes of a file"),
     ],
     "a machine's files: its LayerFS folders by role, or a folder or file of the machine",
     run,

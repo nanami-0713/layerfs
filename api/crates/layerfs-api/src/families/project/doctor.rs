@@ -16,7 +16,7 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "project",
     "doctor",
-    &[a("project", Project)],
+    &[a("project", Project, "the project, as <store>/<project>")],
     &[PROGRESS],
     "check one project: its record, its Store's list and its manifest",
     run,

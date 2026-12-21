@@ -23,7 +23,14 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "store",
     "move",
-    &[a("store", Name), a("machine", Name)],
+    &[
+        a("store", Name, "the Store name"),
+        a(
+            "machine",
+            Name,
+            "the destination machine name to move the Store to",
+        ),
+    ],
     &[PROGRESS],
     "move a sqlite Store between this computer and a machine",
     run,
