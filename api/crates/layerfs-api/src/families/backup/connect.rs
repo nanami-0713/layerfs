@@ -23,12 +23,19 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "backup",
     "connect",
-    &[a("name", Name), a("url", Text).redact()],
     &[
-        opt("access_key", Text).required(),
-        opt("secret_key", Content)
-            .from_stdin("--key-stdin")
-            .required(),
+        a("name", Name, "the name for the connected backup bucket"),
+        a("url", Text, "the S3-compatible bucket URL").redact(),
+    ],
+    &[
+        opt("access_key", Text, "the key's id; required").required(),
+        opt(
+            "secret_key",
+            Content,
+            "the key's secret; required; the shell reads it from stdin with --key-stdin",
+        )
+        .from_stdin("--key-stdin")
+        .required(),
     ],
     "connect a bucket (r2, or an S3 endpoint) for Store backups",
     run,

@@ -40,7 +40,14 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "load_image",
-    &[a("machine", Name), a("image", Image)],
+    &[
+        a("machine", Name, "the machine name"),
+        a(
+            "image",
+            Image,
+            "the Sandbox image: a sha256: digest, Docker image id, or Docker reference",
+        ),
+    ],
     &[PROGRESS],
     "copy an image from the host's Docker to a machine without creating a Sandbox",
     run,

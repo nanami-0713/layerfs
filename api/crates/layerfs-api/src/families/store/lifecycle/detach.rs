@@ -14,8 +14,8 @@ const FORM: Form = Form::of(&["ok"], &[], &["ok", "outcome", "store", "machine"]
 pub(crate) const CALL: Call = call(
     "store",
     "detach",
-    &[a("store", Name)],
-    &[opt("machine", Name).required()],
+    &[a("store", Name, "the Store name")],
+    &[opt("machine", Name, "the machine; required").required()],
     "stop a machine running Sandboxes of a PostgreSQL Store; refused while one runs there",
     run,
 )

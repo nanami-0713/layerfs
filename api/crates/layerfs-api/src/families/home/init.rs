@@ -31,7 +31,7 @@ pub(crate) const CALL: Call = call(
     "home",
     "init",
     &[],
-    &[opt("adopt", Bool)],
+    &[opt("adopt", Bool, "write layerfs.json for a home whose records are there but whose marker is missing; take the whole id its machine records keep (or their provider names' prefix for older records) and never move or rewrite the data")],
     "create this home, or adopt one whose data is there but layerfs.json is missing; a current home is left as it is",
     run,
 )

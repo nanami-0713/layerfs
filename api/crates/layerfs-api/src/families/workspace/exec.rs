@@ -2,7 +2,7 @@
 use crate::dispatch::guard::scope::Rule;
 use crate::dispatch::guard::scope::IN_PROJECT;
 use crate::dispatch::table::Kind::{Content, Json, Text};
-use crate::dispatch::table::{a, call, opt, phase, Call, PROGRESS};
+use crate::dispatch::table::{a, call, opt, phase, Call, JsonShape, PROGRESS};
 use crate::dispatch::{Context, Form, Policy};
 use layerfs_home::reply::outcome::{refused, Outcome};
 use layerfs_protocol::sdk::{SdkRefusal, SdkValue};
@@ -31,11 +31,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "workspace",
     "exec",
-    &[a("workspace", Text), a("command", Text).redact()],
+    &[a("workspace", Text, "the Workspace name, as <sandbox>:<name> or host:<name>"), a("command", Text, "the bash command to run in the Workspace").redact()],
     &[
-        opt("cwd", Text).redact(),
-        opt("env", Json).redact().repeat(),
-        opt("stdin", Content).redact(),
+        opt("cwd", Text, "the folder the command starts in, as a path from the Workspace's root; default: the root").redact(),
+        opt("env", Json, "one environment variable for the command, `K=V`; repeat the option for more (Node and Python: one object of names to text)").json_shape(JsonShape::StringMap).redact().repeat(),
+        opt("stdin", Content, "the command's stdin: in the shell, this process's stdin read whole; in Node and Python, text or bytes").redact(),
         PROGRESS,
     ],
     "run one bash command in a Workspace",

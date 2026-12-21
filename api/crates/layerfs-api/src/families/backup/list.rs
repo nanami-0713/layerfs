@@ -42,7 +42,7 @@ pub(crate) const CALL: Call = call(
     "backup",
     "list",
     &[],
-    &[opt("bucket", Name)],
+    &[opt("bucket", Name, "list only this bucket")],
     "the Store files in the connected buckets, with the Store each is linked to",
     run,
 )

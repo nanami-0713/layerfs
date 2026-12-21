@@ -44,7 +44,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "store",
     "compact",
-    &[a("store", Name)],
+    &[a("store", Name, "the Store name")],
     &[PROGRESS],
     "reclaim dead bytes from one Store",
     run,

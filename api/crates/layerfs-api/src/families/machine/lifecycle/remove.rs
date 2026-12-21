@@ -19,7 +19,7 @@ const FORM: Form = Form::of(&[], &["ok"], &["ok", "outcome", "machine", "message
 pub(crate) const CALL: Call = call(
     "machine",
     "remove",
-    &[a("machine", Name)],
+    &[a("machine", Name, "the machine name")],
     &[PROGRESS],
     "delete a VM machine and its disk",
     run,

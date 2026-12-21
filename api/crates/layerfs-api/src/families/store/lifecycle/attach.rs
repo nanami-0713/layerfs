@@ -28,8 +28,15 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "store",
     "attach",
-    &[a("store", Name)],
-    &[opt("machine", Name).required(), opt("dry_run", Bool)],
+    &[a("store", Name, "the Store name")],
+    &[
+        opt("machine", Name, "the machine; required").required(),
+        opt(
+            "dry_run",
+            Bool,
+            "check from the machine as attach does, and record nothing",
+        ),
+    ],
     "let a machine run Sandboxes of a PostgreSQL Store, checked from that machine first",
     run,
 )

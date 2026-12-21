@@ -14,7 +14,10 @@ const FORM: Form = Form::of(&["ok"], &[], &["ok", "outcome", "branch", "removed_
 pub(crate) const CALL: Call = call(
     "branch",
     "remove",
-    &[a("project", Project), a("branch", Name)],
+    &[
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+    ],
     &[],
     "remove one Branch; its name stays taken until compaction",
     run,

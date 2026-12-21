@@ -19,7 +19,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "home",
     "move",
-    &[a("to", Kind::Text)],
+    &[a(
+        "to",
+        Kind::Text,
+        "the destination directory on the same filesystem to move the home into",
+    )],
     &[],
     "move this home into another folder on the same filesystem; client folders stay",
     run,

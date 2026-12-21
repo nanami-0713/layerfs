@@ -28,8 +28,18 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "backup",
     "create",
-    &[a("store", Name), a("bucket", Name)],
-    &[opt("file", Name), PROGRESS],
+    &[
+        a("store", Name, "the Store name"),
+        a("bucket", Name, "the backup bucket name"),
+    ],
+    &[
+        opt(
+            "file",
+            Name,
+            "the file's name in the bucket; the Store's name when left out",
+        ),
+        PROGRESS,
+    ],
     "back up a sqlite Store to a bucket",
     run,
 )

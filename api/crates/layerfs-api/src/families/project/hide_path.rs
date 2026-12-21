@@ -26,7 +26,15 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "project",
     "hide_path",
-    &[a("project", Project), a("path", Text).redact_path()],
+    &[
+        a("project", Project, "the project, as <store>/<project>"),
+        a(
+            "path",
+            Text,
+            "the absolute path to hide from the project's history",
+        )
+        .redact_path(),
+    ],
     &[],
     "hide one absolute path from the project's whole history; frees no bytes",
     run,

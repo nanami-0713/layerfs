@@ -38,8 +38,19 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "prune",
-    &[a("machine", Name), opt("image", Image)],
-    &[opt("unused", Bool)],
+    &[
+        a("machine", Name, "the machine name"),
+        opt(
+            "image",
+            Image,
+            "the specific image to prune (sha256: digest, Docker image id, or Docker reference)",
+        ),
+    ],
+    &[opt(
+        "unused",
+        Bool,
+        "remove every image no Sandbox uses, except the machine's default",
+    )],
     "remove a Sandbox image from a machine, or every unused one",
     run,
 )

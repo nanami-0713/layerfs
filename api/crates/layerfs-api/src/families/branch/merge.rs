@@ -1,7 +1,7 @@
 //! `branch.merge`: merge one Branch into another, or into a new Branch.
 use crate::dispatch::guard::scope::Rule;
 use crate::dispatch::table::Kind::{Json, Name, Project};
-use crate::dispatch::table::{a, call, opt, Call, MESSAGE};
+use crate::dispatch::table::{a, call, opt, Call, JsonShape, MESSAGE};
 use crate::dispatch::{Context, Form, Policy};
 use layerfs_home::reply::outcome::Outcome;
 use layerfs_protocol::sdk::SdkValue;
@@ -38,11 +38,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "branch",
     "merge",
-    &[a("project", Project), a("branch", Name), a("from", Name)],
+    &[a("project", Project, "the project, as <store>/<project>"), a("branch", Name, "the target Branch to merge into"), a("from", Name, "the source Branch to merge from")],
     &[
-        opt("into", Name),
-        opt("units", Json).redact(),
-        opt("expected", Name).commit_id(),
+        opt("into", Name, "write the result to a new Branch of this name and leave `branch` as it is"),
+        opt("units", Json, "merge units: a list of patterns or {name, patterns}; a unit both sides changed is taken whole from the side with the later write").json_shape(JsonShape::MergeUnits).redact(),
+        opt("expected", Name, "refuse `Conflict` unless `branch`'s head is this Commit").commit_id(),
         MESSAGE,
     ],
     "merge one Branch into another, or into a new Branch",

@@ -18,8 +18,12 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "sandbox",
     "tree",
-    &[a("sandbox", Name)],
-    &[opt("full", Bool)],
+    &[a("sandbox", Name, "the Sandbox name")],
+    &[opt(
+        "full",
+        Bool,
+        "every level below; else the Sandbox and its daemons",
+    )],
     "a Sandbox and its daemons, from the records; with --full, their Workspaces too",
     run,
 )

@@ -22,8 +22,8 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "workspace",
     "cancel",
-    &[a("workspace", Text)],
-    &[opt("exec", Text)],
+    &[a("workspace", Text, "the Workspace name, as <sandbox>:<name> or host:<name>")],
+    &[opt("exec", Text, "end only this command: the exec id from its progress event, `sandbox get` or the long form; default: every running command")],
     "end the commands running in a Workspace, or one of them",
     run,
 )

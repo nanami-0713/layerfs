@@ -52,14 +52,32 @@ pub(crate) const CALL: Call = call(
     "file",
     "edit",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("path", Text, "the absolute path within the Branch").redact_path(),
     ],
     &[
-        opt("old_string", Text).redact().required().repeat(),
-        opt("new_string", Text).redact().required().repeat(),
-        opt("replace_all", Bool),
+        opt(
+            "old_string",
+            Text,
+            "the text to replace Repeat for an ordered batch. SDK callers may use a list of text.",
+        )
+        .redact()
+        .required()
+        .repeat(),
+        opt(
+            "new_string",
+            Text,
+            "its replacement Repeat for an ordered batch. SDK callers may use a list of text.",
+        )
+        .redact()
+        .required()
+        .repeat(),
+        opt(
+            "replace_all",
+            Bool,
+            "replace every occurrence instead of exactly one",
+        ),
         EXPECTED,
         UNCHANGED_SINCE,
         MESSAGE,

@@ -118,7 +118,7 @@ const STATS: Form =
 pub(crate) const CALL: Call = call(
     "sandbox",
     "get",
-    &[a("sandbox", Name)],
+    &[a("sandbox", Name, "the Sandbox name")],
     &[],
     "one Sandbox: its state and its Workspaces",
     run,

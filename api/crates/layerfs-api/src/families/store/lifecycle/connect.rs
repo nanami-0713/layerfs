@@ -76,12 +76,12 @@ fn tested(fields: &[(String, SdkValue)], _asked: &[&str]) -> bool {
 pub(crate) const CALL: Call = call(
     "store",
     "connect",
-    &[a("store", Name), a("url", Text).redact()],
+    &[a("store", Name, "the name for the connected PostgreSQL Store"), a("url", Text, "the PostgreSQL connection URL").redact()],
     &[
-        opt("user", Text),
-        opt("password", Content).from_stdin("--password-stdin"),
-        opt("synchronous_commit", Text),
-        opt("dry_run", Bool),
+        opt("user", Text, "the PostgreSQL role; needed on a Store's first connect, else the saved one is kept"),
+        opt("password", Content, "its password; needed on a Store's first connect, else the saved one is kept; the shell reads it from stdin with --password-stdin").from_stdin("--password-stdin"),
+        opt("synchronous_commit", Text, "off, local, remote_write, on or remote_apply; a new Store takes local"),
+        opt("dry_run", Bool, "check from this computer and each attached machine, and save nothing"),
     ],
     "connect a PostgreSQL database as a Store, or change a connected one's address, login or setting",
     run,

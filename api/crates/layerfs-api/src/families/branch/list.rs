@@ -22,12 +22,25 @@ const FORM: Form = Form::of(&["items"], &["next_cursor"], &["items", "next_curso
 pub(crate) const CALL: Call = call(
     "branch",
     "list",
-    &[a("project", Project)],
+    &[a("project", Project, "the project, as <store>/<project>")],
     &[
-        opt("prefix", Text),
-        opt("exclude_prefix", Text),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt(
+            "prefix",
+            Text,
+            "only Branches whose name starts with this text",
+        ),
+        opt(
+            "exclude_prefix",
+            Text,
+            "leave out Branches whose name starts with this text, such as dsh.",
+        ),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt(
+            "cursor",
+            Text,
+            "the `next_cursor` of the page before; it carries the filters only",
+        )
+        .redact(),
     ],
     "a project's Branches, main included, in name order",
     run,

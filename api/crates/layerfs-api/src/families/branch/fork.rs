@@ -19,11 +19,11 @@ pub(crate) const CALL: Call = call(
     "branch",
     "fork",
     &[
-        a("project", Project),
-        a("name", Name),
-        opt("from", Name).commit_id(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("name", Name, "the new Branch name"),
+        opt("from", Name, "the Branch or Commit to fork from (defaults to main)").commit_id(),
     ],
-    &[opt("at", Name).commit_id()],
+    &[opt("at", Name, "fork at this Commit instead of the head of `from`: a full id, or a prefix of 8 or more characters").commit_id()],
     "a new Branch from another Branch's head, or from a Commit",
     run,
 )

@@ -1330,3 +1330,72 @@ fn an_empty_commit_id_is_refused_before_any_route() {
         assert!(marked.iter().any(|m| m == named), "{named} is not marked");
     }
 }
+
+#[test]
+fn every_parameter_declares_help_and_every_json_parameter_declares_a_shape() {
+    use layerfs_api::JsonShape;
+    let table = json::parse(&layerfs_api::table_json()).unwrap();
+    let SdkValue::List(json_calls) = &table else {
+        panic!("table_json must be a list");
+    };
+    let all = layerfs_api::calls();
+    assert_eq!(json_calls.len(), all.len());
+
+    let mut json_params = Vec::new();
+    for (entry, json_entry) in all.iter().zip(json_calls.iter()) {
+        let cname = entry.name();
+        for (section, args) in [("args", entry.args), ("options", entry.options)] {
+            let Some(SdkValue::List(json_args)) = json_entry.get(section) else {
+                panic!("{cname}: missing {section} in table_json");
+            };
+            assert_eq!(json_args.len(), args.len(), "{cname}.{section}");
+            for (arg, json_arg) in args.iter().zip(json_args.iter()) {
+                let spot = format!("{cname}.{}", arg.name);
+                assert!(
+                    !arg.help.trim().is_empty(),
+                    "{spot} must declare non-empty help text"
+                );
+                assert_eq!(
+                    json_arg.get_text("help"),
+                    Some(arg.help),
+                    "{spot}: table_json help"
+                );
+                let json_commit = json_arg.get("commit_id") == Some(&SdkValue::Bool(true));
+                assert_eq!(json_commit, arg.commit_id, "{spot}: table_json commit_id");
+                if arg.kind == Kind::Json {
+                    let shape = arg
+                        .json_shape
+                        .unwrap_or_else(|| panic!("{spot} (Kind::Json) must declare json_shape"));
+                    assert_eq!(
+                        json_arg.get_text("json_shape"),
+                        Some(shape.word()),
+                        "{spot}: table_json json_shape"
+                    );
+                    json_params.push((spot, shape));
+                } else {
+                    assert!(
+                        arg.json_shape.is_none(),
+                        "{spot}: non-Json arg must not declare json_shape"
+                    );
+                    assert_eq!(
+                        json_arg.get("json_shape"),
+                        None,
+                        "{spot}: non-Json arg must not export json_shape"
+                    );
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        json_params,
+        vec![
+            ("branch.merge.units".to_owned(), JsonShape::MergeUnits),
+            ("file.glob.patterns".to_owned(), JsonShape::StringList),
+            ("file.grep.paths".to_owned(), JsonShape::StringList),
+            ("file.apply.changes".to_owned(), JsonShape::FileChanges),
+            ("workspace.exec.env".to_owned(), JsonShape::StringMap),
+        ]
+    );
+}
+

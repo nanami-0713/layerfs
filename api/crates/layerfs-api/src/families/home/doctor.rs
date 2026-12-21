@@ -15,7 +15,7 @@ pub(crate) const CALL: Call = call(
     "home",
     "doctor",
     &[],
-    &[opt("full", Bool), PROGRESS],
+    &[opt("full", Bool, "every level below, each node with its own check; else the node and its direct children"), PROGRESS],
     "check the home, then each machine, Store and bucket; with --full, every level below",
     run,
 )

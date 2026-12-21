@@ -46,11 +46,11 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "commit",
     "list",
-    &[a("project", Project), a("branch", Name)],
+    &[a("project", Project, "the project, as <store>/<project>"), a("branch", Name, "the Branch name")],
     &[
-        opt("at", Name).commit_id(),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt("at", Name, "start at this Commit instead of the Branch's head: a full id, or a prefix of 8 or more characters").commit_id(),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt("cursor", Text, "the `next_cursor` of the page before; it carries the pinned Commit and the filters").redact(),
     ],
     "a Branch's Commits, newest first",
     run,

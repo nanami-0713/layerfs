@@ -21,7 +21,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "backup",
     "test_write",
-    &[a("bucket", Name)],
+    &[a("bucket", Name, "the backup bucket name")],
     &[],
     "write one small object to a bucket, read it back and delete it; changes the bucket",
     run,

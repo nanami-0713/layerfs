@@ -8,7 +8,7 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "store",
     "verify",
-    &[a("store", Name)],
+    &[a("store", Name, "the Store name")],
     &[PROGRESS],
     "audit the Store's physical integrity, history and every stored object",
     run,

@@ -20,8 +20,8 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "sandbox",
     "remove",
-    &[a("sandbox", Name)],
-    &[opt("force", Bool), PROGRESS],
+    &[a("sandbox", Name, "the Sandbox name")],
+    &[opt("force", Bool, "remove it even while Workspaces are mounted or commands run; uncommitted changes are lost"), PROGRESS],
     "stop a Sandbox and remove it",
     run,
 )

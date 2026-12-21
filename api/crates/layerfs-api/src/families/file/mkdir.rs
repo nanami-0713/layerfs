@@ -14,11 +14,11 @@ pub(crate) const CALL: Call = call(
     "file",
     "mkdir",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("path", Text, "the absolute path within the Branch").redact_path(),
     ],
-    &[opt("mode", Text), EXPECTED, MESSAGE],
+    &[opt("mode", Text, "permission bits of the folder when it is made, in octal, such as 0755; missing parents get 0755"), EXPECTED, MESSAGE],
     "make a folder and its missing parents; one Commit",
     run,
 )

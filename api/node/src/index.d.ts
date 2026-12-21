@@ -88,15 +88,19 @@ export interface CallForm {
   long: readonly string[];
   parts?: { readonly [key: string]: CallForm | { scalar: string } };
 }
-/** One positional or option; `shell` is the flag of a secret option the shell reads from stdin,
- * `repeat` marks an option the shell takes more than once, `required` an option that must be given. */
+/** One positional or option; `help` describes it, `shell` is the flag of a secret option the shell reads from stdin,
+ * `repeat` marks an option the shell takes more than once, `required` an option that must be given,
+ * `commit_id` marks an argument that refuses an empty string, and `json_shape` names the structured shape of a JSON argument. */
 export interface CallArg {
   name: string;
   kind: string;
   optional: boolean;
+  help: string;
   shell?: string;
   repeat?: boolean;
   required?: boolean;
+  commit_id?: boolean;
+  json_shape?: string;
 }
 /** One progress phase of a call (`form.phases`), in order. */
 export interface CallPhase {

@@ -22,7 +22,7 @@ static CALLS: [Call; 2] = [
     call(
         "test",
         "boom",
-        &[a("path", Kind::Text)],
+        &[a("path", Kind::Text, "marker file path")],
         &[],
         "writes its marker, then panics",
         boom,
@@ -31,7 +31,7 @@ static CALLS: [Call; 2] = [
     call(
         "test",
         "there",
-        &[a("path", Kind::Text)],
+        &[a("path", Kind::Text, "marker file path")],
         &[],
         "says whether its marker is there",
         there,

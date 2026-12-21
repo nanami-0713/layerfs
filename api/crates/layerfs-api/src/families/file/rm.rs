@@ -14,11 +14,16 @@ pub(crate) const CALL: Call = call(
     "file",
     "rm",
     &[
-        a("project", Project),
-        a("branch", Name),
-        a("path", Text).redact_path(),
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+        a("path", Text, "the absolute path within the Branch").redact_path(),
     ],
-    &[opt("recursive", Bool), EXPECTED, UNCHANGED_SINCE, MESSAGE],
+    &[
+        opt("recursive", Bool, "remove a folder with everything in it"),
+        EXPECTED,
+        UNCHANGED_SINCE,
+        MESSAGE,
+    ],
     "remove a path; one Commit",
     run,
 )

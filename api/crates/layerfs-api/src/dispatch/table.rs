@@ -43,6 +43,31 @@ pub enum Kind {
     Function,
 }
 
+/// Structured input shape for a [`Kind::Json`] argument or option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsonShape {
+    /// A list of strings (such as glob patterns or absolute paths).
+    StringList,
+    /// A plain object mapping string names to string values.
+    StringMap,
+    /// A unified diff string or a list of file change records (`file.apply`).
+    FileChanges,
+    /// A list of merge units, each a glob pattern string or `{ name, patterns }`.
+    MergeUnits,
+}
+
+impl JsonShape {
+    /// The snake_case name exported in [`table_json`].
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::StringList => "string_list",
+            Self::StringMap => "string_map",
+            Self::FileChanges => "file_changes",
+            Self::MergeUnits => "merge_units",
+        }
+    }
+}
+
 /// How the call log records an argument's value (#659 §4, #41 §4.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redact {
@@ -85,9 +110,21 @@ pub struct Arg {
     /// reference that may be one (`from`, `ref`): an empty value is refused
     /// `InvalidInput` before any route is chosen, never read as left out.
     pub commit_id: bool,
+    /// One-line description of what this argument or option is for.
+    pub help: &'static str,
+    /// Structured input shape when `kind` is [`Kind::Json`].
+    pub json_shape: Option<JsonShape>,
 }
 
 impl Arg {
+    /// Declares the structured JSON shape for a [`Kind::Json`] argument.
+    pub const fn json_shape(self, shape: JsonShape) -> Arg {
+        Arg {
+            json_shape: Some(shape),
+            ..self
+        }
+    }
+
     /// This argument, logged only as its byte count.
     pub const fn redact(self) -> Arg {
         Arg {
@@ -362,7 +399,7 @@ pub type Families = &'static [Family];
 pub type CallRef = &'static Call;
 
 /// A required positional.
-pub const fn a(name: &'static str, kind: Kind) -> Arg {
+pub const fn a(name: &'static str, kind: Kind, help: &'static str) -> Arg {
     Arg {
         name,
         kind,
@@ -372,11 +409,13 @@ pub const fn a(name: &'static str, kind: Kind) -> Arg {
         repeat: false,
         required: false,
         commit_id: false,
+        help,
+        json_shape: None,
     }
 }
 
 /// An option, or a positional that may be left off.
-pub const fn opt(name: &'static str, kind: Kind) -> Arg {
+pub const fn opt(name: &'static str, kind: Kind, help: &'static str) -> Arg {
     Arg {
         name,
         kind,
@@ -386,15 +425,21 @@ pub const fn opt(name: &'static str, kind: Kind) -> Arg {
         repeat: false,
         required: false,
         commit_id: false,
+        help,
+        json_shape: None,
     }
 }
 
 use Kind::{Function, Text};
 
 /// A Commit message.
-pub const MESSAGE: Arg = opt("message", Text).redact();
+pub const MESSAGE: Arg = opt("message", Text, "the Commit message").redact();
 /// The progress function of a long call.
-pub const PROGRESS: Arg = opt("on_progress", Function);
+pub const PROGRESS: Arg = opt(
+    "on_progress",
+    Function,
+    "callback receiving progress events during a long call",
+);
 
 /// One table entry.
 pub const fn call(
@@ -522,12 +567,14 @@ fn declared(call: &Call, form: &Form) -> SdkValue {
 }
 
 /// The whole table as JSON text, for front ends that build their functions
-/// from it: `[{ family, call, args: [{ name, kind, optional, shell?,
-/// repeat?, required? }], options, help, form? }]` (`shell` is the flag of
-/// a secret option the shell reads from stdin; `required` is true on an
-/// option that must be given, whose `optional` is then false: the two never
-/// disagree). A migrated call has `form`: `{ short, long, parts?,
-/// with, paging, progress, phases?, quiet, writes, profile }`.
+/// from it: `[{ family, call, args: [{ name, kind, optional, help, shell?,
+/// repeat?, required?, commit_id?, json_shape? }], options, help, form? }]`
+/// (`shell` is the flag of a secret option the shell reads from stdin;
+/// `required` is true on an option that must be given, whose `optional` is
+/// then false: the two never disagree; `commit_id` marks an argument that
+/// refuses an empty string; `json_shape` names the structured input shape of
+/// a `Kind::Json` argument). A migrated call has `form`: `{ short, long,
+/// parts?, with, paging, progress, phases?, quiet, writes, profile }`.
 pub fn table_json(families: &'static [Family]) -> String {
     let arg = |a: &Arg| {
         let mut fields = vec![
@@ -541,6 +588,7 @@ pub fn table_json(families: &'static [Family]) -> String {
                 "optional".to_owned(),
                 SdkValue::Bool(a.optional && !a.required),
             ),
+            ("help".to_owned(), SdkValue::text(a.help)),
         ];
         if let Some(flag) = a.shell {
             fields.push(("shell".to_owned(), SdkValue::text(flag)));
@@ -550,6 +598,12 @@ pub fn table_json(families: &'static [Family]) -> String {
         }
         if a.required {
             fields.push(("required".to_owned(), SdkValue::Bool(true)));
+        }
+        if a.commit_id {
+            fields.push(("commit_id".to_owned(), SdkValue::Bool(true)));
+        }
+        if let Some(shape) = a.json_shape {
+            fields.push(("json_shape".to_owned(), SdkValue::text(shape.word())));
         }
         SdkValue::Map(fields)
     };

@@ -29,8 +29,18 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "project",
     "init",
-    &[a("project", Project), a("folder", Text)],
-    &[opt("timeout", Int), PROGRESS],
+    &[
+        a("project", Project, "the project, as <store>/<project>"),
+        a(
+            "folder",
+            Text,
+            "the host directory to import as the project's initial Commit",
+        ),
+    ],
+    &[
+        opt("timeout", Int, "the time limit in milliseconds"),
+        PROGRESS,
+    ],
     "import a folder on this computer as a new project into an existing Store",
     run,
 )

@@ -50,12 +50,12 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "commit",
     "diff",
-    &[a("project", Project), a("ref", Name).commit_id()],
+    &[a("project", Project, "the project, as <store>/<project>"), a("ref", Name, "the target Branch name or Commit id to diff").commit_id()],
     &[
-        opt("from", Name).commit_id(),
-        opt("path", Text).redact_path(),
-        opt("limit", Int),
-        opt("cursor", Text).redact(),
+        opt("from", Name, "the side compared from: a Branch name, else a Commit id or prefix; the fork point of a Branch or the parent of a Commit when left off").commit_id(),
+        opt("path", Text, "only this file, or this folder and what is under it").redact_path(),
+        opt("limit", Int, "the most rows in one page, 1 to 1000"),
+        opt("cursor", Text, "the `next_cursor` of the page before; it carries both Commits and the filters").redact(),
     ],
     "the paths that differ between two Commits or Branches",
     run,

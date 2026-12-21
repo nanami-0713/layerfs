@@ -15,8 +15,8 @@ use layerfs_protocol::sdk::SdkValue;
 pub(crate) const CALL: Call = call(
     "machine",
     "doctor",
-    &[a("machine", Name)],
-    &[opt("full", Bool), PROGRESS],
+    &[a("machine", Name, "the machine name")],
+    &[opt("full", Bool, "every level below, each node with its own check; else the node and its direct children"), PROGRESS],
     "check a machine, then its worker, Sandboxes and Store reaches; with --full, every level below",
     run,
 )

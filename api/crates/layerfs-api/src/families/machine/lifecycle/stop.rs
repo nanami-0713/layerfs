@@ -52,8 +52,15 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "stop",
-    &[a("machine", Name)],
-    &[opt("force", Bool), PROGRESS],
+    &[a("machine", Name, "the machine name")],
+    &[
+        opt(
+            "force",
+            Bool,
+            "stop it and this home's Sandboxes on it without asking its worker; data stays",
+        ),
+        PROGRESS,
+    ],
     "stop a machine's worker and VM; its disks stay",
     run,
 )

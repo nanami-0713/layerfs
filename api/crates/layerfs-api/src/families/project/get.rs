@@ -30,7 +30,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "project",
     "get",
-    &[a("project", Project)],
+    &[a("project", Project, "the project, as <store>/<project>")],
     &[],
     "one project: its Store, state and main's head",
     run,

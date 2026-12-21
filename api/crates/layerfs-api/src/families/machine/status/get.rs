@@ -54,7 +54,7 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "machine",
     "get",
-    &[a("machine", Name)],
+    &[a("machine", Name, "the machine name")],
     &[],
     "a machine's record and state",
     run,

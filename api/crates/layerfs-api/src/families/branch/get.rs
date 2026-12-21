@@ -19,7 +19,10 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "branch",
     "get",
-    &[a("project", Project), a("branch", Name)],
+    &[
+        a("project", Project, "the project, as <store>/<project>"),
+        a("branch", Name, "the Branch name"),
+    ],
     &[],
     "one Branch and its head Commit",
     run,

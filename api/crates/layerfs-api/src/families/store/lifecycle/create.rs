@@ -27,8 +27,12 @@ const FORM: Form = Form::of(
 pub(crate) const CALL: Call = call(
     "store",
     "create",
-    &[a("name", Name)],
-    &[opt("machine", Name)],
+    &[a("name", Name, "the new sqlite Store name")],
+    &[opt(
+        "machine",
+        Name,
+        "make it on this machine; this computer (native) when left out",
+    )],
     "an empty sqlite Store",
     run,
 )
