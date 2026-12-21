@@ -41,7 +41,7 @@ import os
 import subprocess
 import sys
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,11 +202,7 @@ def apply(repo, number, steps):
 def recent(pulls, minutes, now):
     """The numbers of the pull requests updated in the last `minutes`."""
     since = now - timedelta(minutes=minutes)
-    return [
-        pull["number"]
-        for pull in pulls
-        if datetime.fromisoformat(pull["updated_at"].replace("Z", "+00:00")) >= since
-    ]
+    return [pull["number"] for pull in pulls if datetime.fromisoformat(pull["updated_at"]) >= since]
 
 
 def headed(pulls, sha):
@@ -230,7 +226,11 @@ def triage(repo, number, owners, dry_run):
         p0_labeller = last_labeller(repo, number, "P0") if "P0" in names else None
         comments = every(f"repos/{repo}/issues/{number}/comments?per_page=100")
         steps = plan(repo, number, item, evidence.repo_labels(repo), comments, p0_labeller, owners)
-        print(json.dumps({"number": number, **{key: value for key, value in steps.items() if key != "comment_id"}}, indent=2))
+        print(
+            json.dumps(
+                {"number": number, **{key: value for key, value in steps.items() if key != "comment_id"}}, indent=2
+            )
+        )
         if not dry_run:
             apply(repo, number, steps)
     except evidence.Refused as error:
@@ -269,7 +269,7 @@ def main(argv=None):
         numbers = headed(pulls, args.pull_head)
         print(f"{len(numbers)} of {len(pulls)} open pull requests at {args.pull_head}")
     else:
-        numbers = recent(pulls, args.pulls_updated_within, datetime.now(timezone.utc))
+        numbers = recent(pulls, args.pulls_updated_within, datetime.now(UTC))
         print(f"{len(numbers)} of {len(pulls)} open pull requests updated in the last {args.pulls_updated_within} min")
     # every one is tried, so one failing call does not hold back the rest
     return max([triage(args.repo, number, owners, args.dry_run) for number in numbers], default=0)

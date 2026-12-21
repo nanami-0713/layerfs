@@ -1,11 +1,12 @@
 """Clear released Cargo volume caches while retaining their direct binaries."""
 
-import json
 import hashlib
+import json
 import re
-from pathlib import Path
 import uuid
-from cleanup_state import Refused, run, docker_state, ensure_volume_idle, volume_identity, same_volume
+from pathlib import Path
+
+from cleanup_state import Refused, docker_state, ensure_volume_idle, run, same_volume, volume_identity
 
 IMAGE = "node:24.21.0-bookworm"
 SCRIPT = Path(__file__).with_suffix(".mjs").resolve()

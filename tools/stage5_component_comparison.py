@@ -23,7 +23,6 @@ Usage:
 import argparse
 import hashlib
 import json
-import os
 import pathlib
 import subprocess
 import sys
@@ -40,7 +39,7 @@ TOOLCHAIN = "+1.85.1"
 
 def run(command, cwd):
     started = time.monotonic()
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=120, check=False)
     wall = time.monotonic() - started
     if result.returncode != 0:
         raise SystemExit(f"command failed ({result.returncode}): {' '.join(command)}\n{result.stderr}")

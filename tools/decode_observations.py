@@ -538,9 +538,12 @@ def main():
     parser.add_argument("--trace", help="SDK trace file (LAYERFS_TRACE) to join by scope")
     args = parser.parse_args()
     traces = trace_scopes(args.trace) if args.trace else {}
-    source = open(args.logs, encoding="utf-8", errors="replace") if args.logs else sys.stdin
-    with source:
-        for group in decode(source, traces):
+    if args.logs:
+        with open(args.logs, encoding="utf-8", errors="replace") as source:
+            for group in decode(source, traces):
+                print(json.dumps(group, separators=(",", ":")))
+    else:
+        for group in decode(sys.stdin, traces):
             print(json.dumps(group, separators=(",", ":")))
 
 

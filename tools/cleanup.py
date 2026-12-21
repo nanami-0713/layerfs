@@ -2,24 +2,29 @@
 """Discover, plan and apply authorized development cleanup with recovery records."""
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import shutil
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
 
 from cleanup_archive import archive
 from cleanup_discover import discover
-from cleanup_volume_cache import prepare as prepare_volume_cache, clear as clear_volume_cache
 from cleanup_docker import (
     guard as guard_container,
+)
+from cleanup_docker import (
     identity as container_identity,
+)
+from cleanup_docker import (
     inspect as inspect_container,
+)
+from cleanup_docker import (
     retire,
 )
 from cleanup_state import (
@@ -36,6 +41,8 @@ from cleanup_state import (
     same_volume,
     volume_identity,
 )
+from cleanup_volume_cache import clear as clear_volume_cache
+from cleanup_volume_cache import prepare as prepare_volume_cache
 
 CACHE_DIRS = ("incremental", "deps", "build", ".fingerprint", "examples")
 KINDS = {
@@ -51,7 +58,7 @@ EVENT_LOCK = threading.Lock()
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def write(path, value):
@@ -60,11 +67,10 @@ def write(path, value):
 
 def event(output, **record):
     record["at_utc"] = now()
-    with EVENT_LOCK:
-        with (output / "actions.jsonl").open("a") as stream:
-            stream.write(json.dumps(record) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+    with EVENT_LOCK, (output / "actions.jsonl").open("a") as stream:
+        stream.write(json.dumps(record) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def free_space(repo):
@@ -388,9 +394,7 @@ def apply_plan(args):
     with (output / "apply.started").open("x") as stream:
         stream.write(now() + "\n")
     plan["pass_id"] = (
-        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        + "-"
-        + hashlib.sha256(str(output).encode()).hexdigest()[:12]
+        datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + hashlib.sha256(str(output).encode()).hexdigest()[:12]
     )
     before = free_space(repo)
     results = []

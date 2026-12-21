@@ -1,7 +1,7 @@
 """Translate an authorized repository cleanup into exact, reviewable selections."""
 
-from pathlib import Path
 import os
+from pathlib import Path
 
 from cleanup_state import Refused, ensure_idle, host_bind_path, overlaps
 
