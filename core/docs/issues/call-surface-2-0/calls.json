@@ -630,7 +630,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "items"
@@ -726,7 +726,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "store",
@@ -1308,7 +1308,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "type",
@@ -2815,7 +2815,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "items"
@@ -2976,7 +2976,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "state"
@@ -3157,7 +3157,7 @@
      "progress": true,
      "quiet": false,
      "writes": true,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [],
       "sometimes": [
@@ -3780,7 +3780,7 @@
      "progress": false,
      "quiet": false,
      "writes": true,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "workspace",
@@ -4190,7 +4190,7 @@
      "progress": false,
      "quiet": false,
      "writes": true,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "ok"
@@ -4401,7 +4401,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "items"
@@ -4556,7 +4556,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "items"
@@ -4632,7 +4632,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [
        "commit"
@@ -5137,7 +5137,7 @@
      "progress": false,
      "quiet": false,
      "writes": false,
-     "profile": "full",
+     "profile": "agent",
      "short": {
       "always": [],
       "sometimes": [

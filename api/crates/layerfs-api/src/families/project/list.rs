@@ -46,7 +46,8 @@ pub(crate) const CALL: Call = call(
 .reads()
 .form(&FORM)
 .with(&[Section::item("stats", &["size"])])
-.paged(Paging::Cursor);
+.paged(Paging::Cursor)
+.agent();
 
 /// Runs `project.list`: sizes are read only when `stats` was asked for.
 fn run(context: &mut Context<'_>, args: &SdkValue) -> Outcome {

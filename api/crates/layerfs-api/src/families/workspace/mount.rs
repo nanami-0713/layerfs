@@ -45,7 +45,8 @@ pub(crate) const CALL: Call = call(
 )
 .form(&FORM)
 .scoped(Rule::WorkspaceMount)
-.policy(Policy::Mount("sandbox", "project"));
+.policy(Policy::Mount("sandbox", "project"))
+.agent();
 
 /// Runs `workspace.mount`: the handle `<sandbox>:<name>` (`host:<name>`
 /// on this host), the name the Branch's own made valid when none is

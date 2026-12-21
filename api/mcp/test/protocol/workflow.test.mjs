@@ -147,15 +147,69 @@ test("a real workflow, refusals, progress, scope and the two profiles", async ()
     const work = await connect({ root: box.root, profile: "work" });
     const workList = await work.client.listTools();
     assert.equal(workList.tools.length, calls("work"));
-    assert.equal(workList.tools.length, 17);
+    assert.equal(workList.tools.length, 29);
     const workNames = new Set(workList.tools.map((tool) => tool.name));
     for (const name of names("work")) assert.ok(workNames.has(name), `${name} is missing from work`);
+    for (const name of [
+      "sandbox_create",
+      "sandbox_list",
+      "sandbox_get",
+      "sandbox_remove",
+      "workspace_mount",
+      "workspace_unmount",
+      "workspace_changes",
+      "project_list",
+      "project_get",
+      "branch_list",
+      "branch_get",
+      "commit_get",
+      "file_stat",
+    ]) {
+      assert.ok(workNames.has(name), `${name} must be available in work`);
+    }
     for (const name of names("admin").filter((name) => !names("work").includes(name))) {
       assert.ok(!workNames.has(name), `${name} is an admin tool in the work profile`);
     }
-    for (const prefix of ["store_", "machine_", "backup_", "project_init", "project_delete", "project_hide_path", "branch_remove", "sandbox_remove"]) {
+    for (const prefix of ["home_", "store_", "machine_", "backup_", "project_init", "project_delete", "project_hide_path", "branch_remove"]) {
       assert.ok(![...workNames].some((name) => name.startsWith(prefix)), `${prefix} in the work profile`);
     }
+    const workRun = async (name, args) => value((await call(work.client, name, args)).result);
+    const workProjects = await workRun("project_list", {});
+    assert.deepEqual(workProjects.items.map((item) => item.project), ["shop/api"]);
+    const workProject = await workRun("project_get", { project: "shop/api" });
+    assert.equal(workProject.store, "shop");
+    const workBranches = await workRun("branch_list", { project: "shop/api" });
+    assert.ok(workBranches.items.some((item) => item.branch === "feat"));
+    const workBranch = await workRun("branch_get", { project: "shop/api", branch: "feat" });
+    assert.equal(workBranch.commit, write.commit);
+    const workCommit = await workRun("commit_get", { project: "shop/api", commit: write.commit, branch: "feat" });
+    assert.equal(workCommit.message, "one file");
+    const workStat = await workRun("file_stat", { project: "shop/api", branch: "feat", path: "/sub/b.txt" });
+    assert.equal(workStat.type, "file");
+    const workSandboxes = await workRun("sandbox_list", {});
+    assert.deepEqual(workSandboxes.items, []);
+    const missingSandboxGet = (await call(work.client, "sandbox_get", { sandbox: "no-such-sb" })).result;
+    assert.equal(missingSandboxGet.isError, true);
+    assert.equal(JSON.parse(missingSandboxGet.content[0].text).error, "NotFound");
+    const missingSandboxRemove = (await call(work.client, "sandbox_remove", { sandbox: "no-such-sb" })).result;
+    assert.equal(missingSandboxRemove.isError, true);
+    assert.equal(JSON.parse(missingSandboxRemove.content[0].text).error, "NotFound");
+    // host-mount options are refused before invoking the library on --profile work
+    for (const bad of [
+      { project: "shop/api", branch: "feat", host: true },
+      { project: "shop/api", branch: "feat", path: join(box.root, "host-mnt") },
+      { project: "shop/api", branch: "feat", allow_other: true },
+      { project: "shop/api", branch: "feat", host: true, path: join(box.root, "host-mnt"), allow_other: true },
+    ]) {
+      const hostMount = (await call(work.client, "workspace_mount", bad)).result;
+      assert.equal(hostMount.isError, true);
+      const err = JSON.parse(hostMount.content[0].text);
+      assert.equal(err.error, "InvalidInput");
+      assert.match(err.message, /--profile work/);
+    }
+    const sandboxMount = (await call(work.client, "workspace_mount", { project: "shop/api", branch: "feat", sandbox: "no-such-sb" })).result;
+    assert.equal(sandboxMount.isError, true);
+    assert.equal(JSON.parse(sandboxMount.content[0].text).error, "NotFound");
     const scopedRead = await call(work.client, "file_read", { project: "shop/api", branch: "feat", path: "/sub/b.txt" });
     assert.equal(value(scopedRead.result).text, "bee\n");
     await work.close();

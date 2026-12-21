@@ -181,6 +181,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       return errorResult({ code: "InvalidInput", message: reason, detail: null });
     }
   }
+  if (flags.profile === "work" && tool.spec.family === "workspace" && tool.spec.call === "mount") {
+    // host mounts stay in --profile admin; on --profile work only Sandbox mounts are allowed
+    if (read.options.host === true || read.options.path !== undefined || read.options.allow_other === true) {
+      log(`${name} refused InvalidInput (host mount on work profile)`);
+      return errorResult({
+        code: "InvalidInput",
+        message: "workspace.mount: host mounts (host, path, allow_other) are not allowed on --profile work; mount in a Sandbox or run with --profile admin",
+        detail: null,
+      });
+    }
+  }
   const reporter = progressReporter(extra.sendNotification, extra._meta?.progressToken);
   if (reporter && tool.spec.options.some((option) => option.name === "on_progress")) {
     read.options.on_progress = (event) => reporter.on_progress(event);

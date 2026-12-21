@@ -26,7 +26,8 @@ pub(crate) const CALL: Call = call(
     run,
 )
 .form(&FORM)
-.phases(&[phase("cancel"), phase("stop").commit(), phase("delete")]);
+.phases(&[phase("cancel"), phase("stop").commit(), phase("delete")])
+.agent();
 
 /// Runs `sandbox.remove`: `outcome` `removed` or `already_gone` (its runtime
 /// was gone, it never recorded one, or it was a Sandbox of the retired

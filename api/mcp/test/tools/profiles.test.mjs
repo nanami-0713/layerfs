@@ -15,18 +15,52 @@ test("every call is in exactly one bucket, and admin adds the work bucket", () =
   assert.deepEqual(check(table), []);
   assert.equal(table.length, 92);
   const buckets = table.map(bucketOf);
-  assert.equal(buckets.filter((bucket) => bucket === "work").length, 17);
-  assert.equal(buckets.filter((bucket) => bucket === "admin").length, 75);
+  assert.equal(buckets.filter((bucket) => bucket === "work").length, 29);
+  assert.equal(buckets.filter((bucket) => bucket === "admin").length, 63);
   assert.ok(buckets.every((bucket) => bucket === "work" || bucket === "admin"));
   // every entry names its own profile (call surface 2.0); the monitoring calls
   // a UI polls (machine.stats, files, log) are `full` rows
   for (const name of ["machine.stats", "machine.files", "machine.log"]) assert.equal(bucketOf(table.find((spec) => nameOf(spec) === name)), "admin", name);
   const work = tools(table, "work").map(nameOf);
   const admin = tools(table, "admin").map(nameOf);
-  assert.equal(work.length, 17);
+  assert.equal(work.length, 29);
   assert.equal(admin.length, 92);
-  for (const name of ["store.verify", "project.verify"]) {
-    assert.ok(admin.includes(name) && !work.includes(name));
+  for (const name of [
+    "sandbox.create",
+    "sandbox.list",
+    "sandbox.get",
+    "sandbox.remove",
+    "workspace.mount",
+    "workspace.unmount",
+    "workspace.changes",
+    "project.list",
+    "project.get",
+    "branch.list",
+    "branch.get",
+    "commit.get",
+    "file.stat",
+  ]) {
+    assert.ok(work.includes(name), `${name} is missing from work`);
+  }
+  for (const name of [
+    "store.verify",
+    "project.verify",
+    "project.delete",
+    "project.hide_path",
+    "branch.remove",
+    "store.compact",
+  ]) {
+    assert.ok(admin.includes(name) && !work.includes(name), `${name} must stay admin-only`);
+  }
+  for (const name of work) {
+    assert.ok(
+      !name.startsWith("home.") &&
+        !name.startsWith("machine.") &&
+        !name.startsWith("store.") &&
+        !name.startsWith("backup.") &&
+        !name.endsWith(".doctor"),
+      `${name} must stay admin-only`,
+    );
   }
   for (const name of work) assert.ok(admin.includes(name), `${name} is in work but not admin`);
   assert.ok(!admin.some((name) => name.startsWith("doctor.")), "a doctor call is a tool");
