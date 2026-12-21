@@ -175,6 +175,8 @@ pub fn not_connected(message: &str) -> bool {
         "timeout waiting for server",
         "the server did not answer within",
         "the dial could not be started",
+        r#"Refused { status: "Closed" }"#,
+        "no new session to the PostgreSQL server could be made",
     ]
     .iter()
     .any(|said| message.contains(said))

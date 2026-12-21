@@ -32,6 +32,12 @@ impl HistoryStatements for Transaction<'_> {
                 "",
                 ids,
             )),
+            ("layer_logical_sizes_by_ids", [Column::Bytes(ids)]) => Some(sqlite_batch_bytes(
+                self,
+                "SELECT layer_id, logical FROM layer WHERE layer_id IN",
+                "",
+                ids,
+            )),
             ("hint_blocks_of_groups", [Column::I64(groups)]) => Some(sqlite_batch_i64(
                 self,
                 "SELECT grp, body FROM binding_hint_block WHERE grp IN",

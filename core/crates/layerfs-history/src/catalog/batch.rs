@@ -3,7 +3,7 @@
 //! one lookup per distinct key, in key order.
 use super::contract::HistoryCatalog;
 use crate::error::HistoryResult;
-use crate::identity::NodeId;
+use crate::identity::{LayerId, NodeId};
 use crate::records::BindingHint;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
@@ -39,6 +39,24 @@ pub(super) fn node_roots_one_by_one<C: HistoryCatalog + ?Sized>(
         };
         if let Some(root) = root {
             out.insert(node, root);
+        }
+    }
+    Ok(out)
+}
+
+/// [`HistoryCatalog::layer_logical_sizes`] by one Layer read per distinct id;
+/// missing Layers are omitted.
+pub(super) fn layer_logical_sizes_one_by_one<C: HistoryCatalog + ?Sized>(
+    catalog: &C,
+    layers: &[LayerId],
+) -> HistoryResult<BTreeMap<LayerId, u64>> {
+    let mut out = BTreeMap::new();
+    for &id in layers {
+        if out.contains_key(&id) {
+            continue;
+        }
+        if let Some(layer) = catalog.layer(id)? {
+            out.insert(id, layer.logical);
         }
     }
     Ok(out)

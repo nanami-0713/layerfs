@@ -959,6 +959,14 @@ pub trait HistoryCatalog: Send + Sync {
     ) -> HistoryResult<std::collections::BTreeMap<NodeId, layerfs_content::ObjectId>> {
         super::batch::node_roots_one_by_one(self, nodes)
     }
+
+    /// Logical byte sizes of `layers` in one batched lookup when supported.
+    fn layer_logical_sizes(
+        &self,
+        layers: &[LayerId],
+    ) -> HistoryResult<std::collections::BTreeMap<LayerId, u64>> {
+        super::batch::layer_logical_sizes_one_by_one(self, layers)
+    }
 }
 
 impl std::fmt::Debug for HistoryCatalogConfig {

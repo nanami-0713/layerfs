@@ -146,6 +146,11 @@ const READS: &[Read] = &[
         pg_only: false,
     },
     Read {
+        called: "layer_logical_sizes",
+        keys: &["layer_logical_sizes_by_ids"],
+        pg_only: false,
+    },
+    Read {
         called: "read_context",
         keys: &["read_context_named", "read_context_node"],
         pg_only: false,
