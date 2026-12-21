@@ -5,7 +5,7 @@
 use crate::backup::bucket::auth::Credentials;
 use crate::backup::bucket::error::RemoteError;
 use crate::backup::bucket::limits::Limits;
-use crate::backup::s3_api::{S3Client, S3Config, MAX_PART, MAX_PARTS};
+use crate::backup::s3_api::{S3Client, S3Config, DEFAULT_MAX_CONCURRENCY, MAX_PART, MAX_PARTS};
 use std::time::Duration;
 
 const TIB: u64 = 1024 * 1024 * 1024 * 1024;
@@ -47,6 +47,7 @@ pub fn connect(settings: &MinioSettings) -> Result<S3Client, RemoteError> {
         connect_timeout: Duration::from_secs(5),
         io_timeout: Duration::from_secs(60),
         part_size: settings.part_size,
+        max_concurrency: DEFAULT_MAX_CONCURRENCY,
         limits: limits(),
     })
 }

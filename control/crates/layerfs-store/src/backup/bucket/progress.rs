@@ -93,6 +93,37 @@ pub fn quiet<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// Snapshot of a thread's progress observer and stop handle for scoped worker
+/// threads running part of the same transfer.
+#[derive(Clone)]
+pub(crate) struct Context {
+    progress: Option<Arc<dyn Progress>>,
+    stop: Option<Stop>,
+}
+
+impl Context {
+    /// Captures the current thread's progress observer and stop handle.
+    pub(crate) fn current() -> Self {
+        Self {
+            progress: CURRENT.with(|current| current.borrow().clone()),
+            stop: CURRENT_STOP.with(|stop| stop.borrow().clone()),
+        }
+    }
+
+    /// Runs `work` with this snapshot's progress and stop installed on the
+    /// current thread; any previous state is restored after.
+    pub(crate) fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _restore = Restore(
+            CURRENT.with(|current| {
+                std::mem::replace(&mut *current.borrow_mut(), self.progress.clone())
+            }),
+            CURRENT_STOP.with(|stop| std::mem::replace(&mut *stop.borrow_mut(), self.stop.clone())),
+            true,
+        );
+        work()
+    }
+}
+
 /// Whether the current thread's transfer has a stop request set.
 pub fn stopped() -> bool {
     CURRENT_STOP.with(|stop| stop.borrow().as_ref().is_some_and(Stop::requested))

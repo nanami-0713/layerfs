@@ -10,7 +10,9 @@
 //! `Stopped`; a stop after a request's last body byte does not hide it.
 use layerfs_home::reply::events::Stop;
 use layerfs_store::backup::bucket::progress::{self, Progress};
-use layerfs_store::backup::s3_api::{part_size, S3Client, S3Config, MAX_PART, MAX_PARTS};
+use layerfs_store::backup::s3_api::{
+    part_size, S3Client, S3Config, DEFAULT_MAX_CONCURRENCY, MAX_PART, MAX_PARTS,
+};
 use layerfs_store::backup::{
     bucket::{Credentials, Driver, Metadata, RemoteError},
     providers::{r2, s3},
@@ -151,6 +153,15 @@ fn serve(stream: TcpStream, script: Script, log: &Log) {
 }
 
 fn client(endpoint: &str, io_timeout: Duration, part_size: u64) -> S3Client {
+    client_with_concurrency(endpoint, io_timeout, part_size, DEFAULT_MAX_CONCURRENCY)
+}
+
+fn client_with_concurrency(
+    endpoint: &str,
+    io_timeout: Duration,
+    part_size: u64,
+    max_concurrency: usize,
+) -> S3Client {
     S3Client::new(S3Config {
         endpoint: endpoint.to_owned(),
         bucket: "layerfs-test".to_owned(),
@@ -163,6 +174,7 @@ fn client(endpoint: &str, io_timeout: Duration, part_size: u64) -> S3Client {
         connect_timeout: Duration::from_secs(5),
         io_timeout,
         part_size,
+        max_concurrency,
         limits: s3::limits(),
     })
     .unwrap()
@@ -320,6 +332,7 @@ fn a_part_may_not_exceed_the_providers_request_limit() {
         connect_timeout: Duration::from_secs(5),
         io_timeout: Duration::from_secs(5),
         part_size,
+        max_concurrency: DEFAULT_MAX_CONCURRENCY,
         limits: r2::limits(),
     };
     let max = r2::limits().max_request;
@@ -351,9 +364,9 @@ fn a_refusal_sent_before_the_body_is_read_is_definite() {
 #[test]
 fn a_stop_after_a_part_sends_the_abort_and_answers_stopped() {
     let (endpoint, log) = server_logged(OK);
-    // 16 MiB in 5 MiB parts; the stop lands as part 1's last byte is written
+    // 16 MiB in 5 MiB parts; with max_concurrency = 1 the stop lands as part 1's last byte is written
     let error = upload_stopped_after(
-        client(&endpoint, Duration::from_secs(5), 5 * MIB),
+        client_with_concurrency(&endpoint, Duration::from_secs(5), 5 * MIB, 1),
         file("stop-part", 16 * MIB),
         5 * MIB,
     )

@@ -2,12 +2,17 @@
 //! failure, a stop included. Each request is sent once. An abort is a new
 //! request that discards the upload, not a resend of the failed one.
 use crate::backup::bucket::driver::{Metadata, Span};
-use crate::backup::bucket::error::RemoteError;
+use crate::backup::bucket::error::{local, RemoteError};
+use crate::backup::bucket::progress;
 use crate::backup::s3_api::client::{hash_span, metadata_headers, refused, xml_text, S3Client};
+use crate::backup::s3_api::deadline;
 use crate::backup::s3_api::http::Body;
 use crate::backup::s3_api::sign;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 const MIB: u64 = 1024 * 1024;
 /// Smallest part (all but the last).
@@ -35,10 +40,24 @@ pub fn part_size(length: u64, configured: u64) -> Result<u64, RemoteError> {
     Ok(size)
 }
 
+fn record_error(
+    cancelled: &AtomicBool,
+    first_error: &Mutex<Option<RemoteError>>,
+    error: RemoteError,
+) {
+    cancelled.store(true, Ordering::Release);
+    let mut slot = first_error
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    if slot.is_none() {
+        *slot = Some(error);
+    }
+}
+
 pub(crate) fn upload(
     client: &S3Client,
     object: &str,
-    file: &mut File,
+    path: &Path,
     span: Span,
     metadata: &Metadata,
 ) -> Result<(), RemoteError> {
@@ -50,22 +69,103 @@ pub(crate) fn upload(
             span.length
         )));
     }
+    let part_count = span.length.div_ceil(size);
+    let worker_count = client
+        .config()
+        .max_concurrency
+        .max(1)
+        .min(part_count as usize);
     let upload = create(client, object, metadata)?;
     let mut completing = false;
     let result = (|| {
-        let mut etags = Vec::new();
-        let mut offset = 0;
-        while offset < span.length {
-            crate::backup::bucket::progress::check_stop()?;
-            let part = Span {
-                offset: span.offset + offset,
-                length: size.min(span.length - offset),
-            };
-            let number = etags.len() as u64 + 1;
-            etags.push(send_part(client, object, &upload, number, file, part)?);
-            offset += part.length;
+        progress::check_stop()?;
+        let progress_ctx = progress::Context::current();
+        let active_deadline = deadline::current();
+        let next_part = AtomicU64::new(0);
+        let cancelled = AtomicBool::new(false);
+        let first_error: Mutex<Option<RemoteError>> = Mutex::new(None);
+        let etags: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; part_count as usize]);
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let progress_ctx = progress_ctx.clone();
+                let upload_id = upload.as_str();
+                let next_part = &next_part;
+                let cancelled = &cancelled;
+                let first_error = &first_error;
+                let etags = &etags;
+                scope.spawn(move || {
+                    let run = || {
+                        let mut file = match File::open(path) {
+                            Ok(file) => file,
+                            Err(error) => {
+                                record_error(
+                                    cancelled,
+                                    first_error,
+                                    local("open upload source", error),
+                                );
+                                return;
+                            }
+                        };
+                        loop {
+                            if cancelled.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if let Err(error) = progress::check_stop() {
+                                record_error(cancelled, first_error, error);
+                                break;
+                            }
+                            let index = next_part.fetch_add(1, Ordering::Relaxed);
+                            if index >= part_count {
+                                break;
+                            }
+                            let offset = index * size;
+                            let part = Span {
+                                offset: span.offset + offset,
+                                length: size.min(span.length - offset),
+                            };
+                            let number = index + 1;
+                            match send_part(client, object, upload_id, number, &mut file, part) {
+                                Ok(etag) => {
+                                    etags.lock().unwrap_or_else(|poison| poison.into_inner())
+                                        [index as usize] = Some(etag);
+                                }
+                                Err(error) => {
+                                    record_error(cancelled, first_error, error);
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    progress_ctx.run(|| {
+                        if let Some(until) = active_deadline {
+                            deadline::within(until, run);
+                        } else {
+                            run();
+                        }
+                    });
+                });
+            }
+        });
+
+        if let Some(error) = first_error
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner())
+        {
+            return Err(error);
         }
-        crate::backup::bucket::progress::check_stop()?;
+        progress::check_stop()?;
+        let etags: Vec<String> = etags
+            .into_inner()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .into_iter()
+            .enumerate()
+            .map(|(index, etag)| {
+                etag.ok_or_else(|| {
+                    RemoteError::Uncertain(format!("part {} of {object}: missing ETag", index + 1))
+                })
+            })
+            .collect::<Result<_, _>>()?;
         completing = true;
         complete(client, object, &upload, &etags)
     })();

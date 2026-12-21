@@ -3,6 +3,7 @@ mod doctor_deadline;
 mod folder_pieces;
 mod keep_alive;
 mod minio;
+mod multipart_concurrency;
 mod outcomes;
 #[path = "../support/doctor_s3.rs"]
 mod peer;

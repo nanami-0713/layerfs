@@ -5,6 +5,9 @@ use crate::backup::bucket::error::RemoteError;
 use crate::backup::bucket::limits::Limits;
 use std::time::Duration;
 
+/// Default maximum concurrent multipart part uploads; matches `MAX_KEPT` in `connection.rs`.
+pub const DEFAULT_MAX_CONCURRENCY: usize = 4;
+
 /// Connection and namespace inputs for one S3-compatible remote.
 #[derive(Clone, Debug)]
 pub struct S3Config {
@@ -28,6 +31,8 @@ pub struct S3Config {
     pub io_timeout: Duration,
     /// Multipart part size; a file larger than this goes up in parts.
     pub part_size: u64,
+    /// Maximum number of multipart parts uploaded concurrently (at least 1).
+    pub max_concurrency: usize,
     /// What the provider allows.
     pub limits: Limits,
 }
@@ -67,6 +72,11 @@ impl S3Config {
         }
         if self.connect_timeout.is_zero() || self.io_timeout.is_zero() {
             return invalid("timeouts");
+        }
+        if self.max_concurrency == 0 {
+            return Err(RemoteError::Invalid(
+                "S3 max_concurrency must be at least 1".to_owned(),
+            ));
         }
         crate::backup::s3_api::multipart::check_part(self.part_size)?;
         // each part is one request (R2 allows 4.995 GiB of the 5 GiB)

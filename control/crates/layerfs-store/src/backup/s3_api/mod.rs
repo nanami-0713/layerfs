@@ -15,7 +15,7 @@ mod sign;
 pub mod time;
 
 pub use client::S3Client;
-pub use config::S3Config;
+pub use config::{S3Config, DEFAULT_MAX_CONCURRENCY};
 pub use multipart::{part_size, MAX_PART, MAX_PARTS, MIN_PART};
 
 pub use deadline::within as diagnostic_within;
