@@ -157,7 +157,10 @@ pub fn doctor_text(answer: &SdkValue) -> String {
                 let message = node.get_text("message").unwrap_or("");
                 match fix_of(node) {
                     Some(fix) => format!("{check}: {message}  fix: {fix}"),
-                    None => format!("{check}: {message}"),
+                    None => match no_fix_reason_of(node) {
+                        Some(reason) => format!("{check}: {message}  guidance: {reason}"),
+                        None => format!("{check}: {message}"),
+                    },
                 }
             }
         };
@@ -284,6 +287,12 @@ fn fix_of(node: &SdkValue) -> Option<String> {
     lines
         .filter(|lines| !lines.is_empty())
         .map(|lines| lines.join(" && "))
+}
+
+/// A node's non-executable recovery guidance when no proven remedy exists.
+fn no_fix_reason_of(node: &SdkValue) -> Option<&str> {
+    node.get_text("no_fix_reason")
+        .filter(|reason| !reason.is_empty())
 }
 
 /// One shell word, single-quoted when it holds anything but plain

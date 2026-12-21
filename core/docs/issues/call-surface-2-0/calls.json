@@ -1060,6 +1060,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason"
       ]
@@ -3526,6 +3527,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason",
        "daemons"
@@ -4472,6 +4474,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason"
       ]
@@ -6112,6 +6115,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason",
        "machines",
@@ -7561,6 +7565,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason",
        "workers",
@@ -8840,6 +8845,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason",
        "store_reaches",
@@ -9320,7 +9326,7 @@
      "stdin": null,
      "with": {},
      "paging": null,
-     "progress": false,
+     "progress": true,
      "quiet": false,
      "writes": false,
      "profile": "full",
@@ -9334,6 +9340,7 @@
        "check",
        "message",
        "fix",
+       "no_fix_reason",
        "blocked_by",
        "reason"
       ]

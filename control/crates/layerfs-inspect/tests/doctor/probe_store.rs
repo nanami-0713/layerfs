@@ -459,7 +459,15 @@ fn a_dead_operation_and_leftovers_are_a_warning_that_names_the_call_and_changes_
     let before = std::fs::read(&record).unwrap();
 
     let verdict = store(&home.root, "s");
-    unfixed(&verdict, Status::Warning, "store.leftovers");
+    assert_eq!(verdict.status, Status::Warning, "{verdict:?}");
+    assert_eq!(verdict.check, Some("store.leftovers"), "{verdict:?}");
+    let remedy = verdict.remedy.clone().expect("store.leftovers.compact remedy");
+    assert_eq!(remedy.id, layerfs_inspect::doctor::probe::store::leftovers::REMEDY);
+    assert_eq!(remedy.safety(), Safety::Safe);
+    assert_eq!(remedy.steps.len(), 1);
+    assert_eq!(remedy.steps[0].call, "store.compact");
+    assert_eq!(remedy.steps[0].args.get_text("store"), Some("s"));
+    assert!(verdict.no_fix_reason.is_none());
     let op = verdict.evidence.get("op").cloned().unwrap_or_default();
     assert_eq!(op.get_text("name"), Some("store.upgrade"), "{verdict:?}");
     assert_eq!(op.get_text("phase"), Some("convert"), "{verdict:?}");
@@ -501,8 +509,6 @@ fn a_dead_operation_and_leftovers_are_a_warning_that_names_the_call_and_changes_
     assert_eq!(verdict.evidence.get("leftovers"), Some(&get.0));
     let message = verdict.message.clone().unwrap_or_default();
     assert!(message.contains("layerfs store compact s"), "{message}");
-    let why = verdict.no_fix_reason.clone().unwrap_or_default();
-    assert!(why.contains("layerfs store compact s"), "{why}");
     // read-only: the record and the bytes are as they were
     assert_eq!(std::fs::read(&record).unwrap(), before);
     assert!(incoming.exists());

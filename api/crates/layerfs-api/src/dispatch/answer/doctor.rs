@@ -2,7 +2,7 @@
 //! one node tree (`layerfs_inspect::doctor::walk`) from its own node, and
 //! answers the short form (`{"ok":true}` when every node is `ok` or
 //! `notice`, otherwise the nested path to each node that is not, each with
-//! `status`, `check`, `message` and `fix`), or with `--detail` the long
+//! `status`, `check`, `message` and `fix` or `no_fix_reason`), or with `--detail` the long
 //! form (every walked node with its status, rollup, evidence, remedy or
 //! `no_fix_reason`; `observed_at` and `took_ms` at the root). Both are made
 //! by `layerfs_inspect::doctor::answer`, which this hands the [`argv`]
@@ -12,16 +12,14 @@
 //! A doctor changes nothing and exits 0 once its report is made; only a
 //! node it cannot find is a refusal. The shell's `--fail-on` exits 1 when
 //! the answer's rollup reaches the status it names. Each finished node is
-//! one progress event `{ phase, done, total, node }`, except under `backup
-//! doctor`, whose row declares no progress.
+//! one progress event `{ phase, done, total, node }`.
 use crate::dispatch::answer::argv::argv;
 use crate::dispatch::{Context, Form};
-use layerfs_home::reply::events::Events;
 use layerfs_home::reply::outcome::Outcome;
 use layerfs_inspect::doctor::probe::Options;
 use layerfs_inspect::doctor::remedy::Step;
 use layerfs_inspect::doctor::{answer, walk};
-use layerfs_inspect::node::kind::{Id, Kind};
+use layerfs_inspect::node::kind::Id;
 use layerfs_protocol::sdk::SdkValue;
 
 /// The answer of a doctor whose node is of kind `word`, with the lists of
@@ -31,8 +29,8 @@ macro_rules! doctor_form {
         Form::of(
             &[],
             &[
-                "ok", $word, "id", "status", "check", "message", "fix", "blocked_by", "reason",
-                $($list),*
+                "ok", $word, "id", "status", "check", "message", "fix", "no_fix_reason",
+                "blocked_by", "reason", $($list),*
             ],
             &[
                 "ok", $word, "id", "status", "rollup", "check", "message", "fix", "evidence",
@@ -79,14 +77,7 @@ pub(crate) fn run(context: &mut Context<'_>, id: Id, options: Options) -> Outcom
         ..options
     };
     let (home, events) = context.parts();
-    // `backup doctor` declares no progress (its row's `progress` is false)
-    let report = if id.kind == Kind::Bucket {
-        let mut quiet = |_| {};
-        let mut silent = Events::new(&mut quiet);
-        walk::run(home, &id, &options, &mut silent)?
-    } else {
-        walk::run(home, &id, &options, events)?
-    };
+    let report = walk::run(home, &id, &options, events)?;
     let derive = |step: &Step| argv(crate::families::families(), step);
     Ok(match detail {
         true => answer::long(&report, &derive),

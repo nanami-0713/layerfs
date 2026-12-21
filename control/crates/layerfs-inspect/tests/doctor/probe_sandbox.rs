@@ -393,6 +393,140 @@ fn the_answer_round_trips() {
 }
 
 #[test]
+fn proven_remedies_round_trip_and_unproven_or_malformed_ones_are_rejected() {
+    use layerfs_inspect::doctor::remedy::{Remedy, Safety, Step};
+
+    let proven = Remedy::proven(
+        "sandbox.remove_dangling",
+        vec![Step {
+            call: "sandbox.remove",
+            args: SdkValue::map([("sandbox", t("sb"))]),
+            safety: Safety::Destructive,
+        }],
+        "removes sandbox sb and what it holds",
+    )
+    .expect("sandbox.remove_dangling is in PROOFS");
+
+    let nodes = vec![
+        (
+            Node::new(Id::new(Kind::Sandbox, "sb")),
+            Verdict::found(Status::Error, "sandbox.runtime", "runtime ended")
+                .remedy(Some(proven.clone()), "unused"),
+        ),
+        (
+            Node::new(Id::new(Kind::Daemon, "sb/s")),
+            Verdict::found(Status::Error, "daemon.store_session", "stale")
+                .no_fix("no call reopens it"),
+        ),
+    ];
+    let wire = remote::encode(&nodes);
+    let printed = layerfs_home::json::print(&wire);
+    let reread = layerfs_home::json::parse(&printed).unwrap();
+    let decoded = remote::decode("sb", &reread).unwrap();
+    assert_eq!(decoded, nodes);
+    assert_eq!(decoded[0].1.remedy.as_ref(), Some(&proven));
+    assert_eq!(decoded[1].1.remedy, None);
+
+    // Backward compatibility: omitting `remedy` or setting it to null decodes as None.
+    let SdkValue::List(mut items) = wire.clone() else {
+        unreachable!()
+    };
+    items[1] = layerfs_home::disk::with_field(items[1].clone(), "remedy", SdkValue::Null);
+    assert_eq!(remote::decode("sb", &SdkValue::List(items)).unwrap(), nodes);
+
+    // Helper to replace the first node's remedy field.
+    let with_remedy = |remedy_val: SdkValue| {
+        let SdkValue::List(mut items) = wire.clone() else {
+            unreachable!()
+        };
+        items[0] = layerfs_home::disk::with_field(items[0].clone(), "remedy", remedy_val);
+        SdkValue::List(items)
+    };
+
+    // Unproven remedy id is rejected as Unreadable.
+    let unproven = SdkValue::map([
+        ("id", t("sandbox.not_proven")),
+        (
+            "steps",
+            SdkValue::List(vec![SdkValue::map([
+                ("call", t("sandbox.remove")),
+                ("args", SdkValue::map([("sandbox", t("sb"))])),
+                ("safety", t("destructive")),
+            ])]),
+        ),
+        ("impact", t("removes sb")),
+        ("proven_by", t("tests/standalone/doctor_remedy_proofs.rs::nope")),
+    ]);
+    assert!(remote::decode("sb", &with_remedy(unproven)).is_err());
+
+    // Mismatched proven_by is rejected.
+    let bad_proof = SdkValue::map([
+        ("id", t("sandbox.remove_dangling")),
+        (
+            "steps",
+            SdkValue::List(vec![SdkValue::map([
+                ("call", t("sandbox.remove")),
+                ("args", SdkValue::map([("sandbox", t("sb"))])),
+                ("safety", t("destructive")),
+            ])]),
+        ),
+        ("impact", t("removes sb")),
+        ("proven_by", t("tests/standalone/other.rs::fake")),
+    ]);
+    assert!(remote::decode("sb", &with_remedy(bad_proof)).is_err());
+
+    // Invalid Safety word is rejected.
+    let bad_safety = SdkValue::map([
+        ("id", t("sandbox.remove_dangling")),
+        (
+            "steps",
+            SdkValue::List(vec![SdkValue::map([
+                ("call", t("sandbox.remove")),
+                ("args", SdkValue::map([("sandbox", t("sb"))])),
+                ("safety", t("nuclear")),
+            ])]),
+        ),
+        ("impact", t("removes sb")),
+        ("proven_by", t(proven.proven_by)),
+    ]);
+    assert!(remote::decode("sb", &with_remedy(bad_safety)).is_err());
+
+    // Unknown call or unknown arg field is rejected.
+    let bad_call = SdkValue::map([
+        ("id", t("sandbox.remove_dangling")),
+        (
+            "steps",
+            SdkValue::List(vec![SdkValue::map([
+                ("call", t("store.remove")),
+                ("args", SdkValue::map([("sandbox", t("sb"))])),
+                ("safety", t("destructive")),
+            ])]),
+        ),
+        ("impact", t("removes sb")),
+        ("proven_by", t(proven.proven_by)),
+    ]);
+    assert!(remote::decode("sb", &with_remedy(bad_call)).is_err());
+
+    let bad_args = SdkValue::map([
+        ("id", t("sandbox.remove_dangling")),
+        (
+            "steps",
+            SdkValue::List(vec![SdkValue::map([
+                ("call", t("sandbox.remove")),
+                (
+                    "args",
+                    SdkValue::map([("sandbox", t("sb")), ("injected", t("1"))]),
+                ),
+                ("safety", t("destructive")),
+            ])]),
+        ),
+        ("impact", t("removes sb")),
+        ("proven_by", t(proven.proven_by)),
+    ]);
+    assert!(remote::decode("sb", &with_remedy(bad_args)).is_err());
+}
+
+#[test]
 fn an_answer_of_no_known_shape_does_not_decode() {
     let nodes = sample();
     // a check code of another kind

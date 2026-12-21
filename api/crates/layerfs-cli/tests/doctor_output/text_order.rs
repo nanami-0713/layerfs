@@ -223,3 +223,38 @@ fn fail_on_compares_the_worst_status_of_either_form() {
     assert_eq!(FailOn::default(), FailOn::Never);
     assert!(FailOn::named("sometimes").is_none());
 }
+
+#[test]
+fn no_fix_reason_renders_as_guidance_and_never_as_fix() {
+    let guided = with(
+        node("store", "corrupt", "error", "store.format"),
+        vec![
+            ("remedy", SdkValue::Null),
+            ("no_fix_reason", t("restore the Store from a backup")),
+        ],
+    );
+    let fixed = with(
+        node("store", "old", "error", "store.format"),
+        vec![
+            ("fix", t("layerfs store upgrade old")),
+            ("no_fix_reason", t("ignored when fix is present")),
+        ],
+    );
+    let report = SdkValue::map([
+        ("id", t("home")),
+        ("status", t("ok")),
+        ("stores", SdkValue::List(vec![guided, fixed])),
+    ]);
+    let text = doctor_text(&report);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].ends_with("guidance: restore the Store from a backup"),
+        "{text}"
+    );
+    assert!(!lines[0].contains("fix: "), "{text}");
+    assert!(
+        lines[1].ends_with("fix: layerfs store upgrade old"),
+        "{text}"
+    );
+    assert!(!lines[1].contains("guidance: "), "{text}");
+}

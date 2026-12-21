@@ -67,8 +67,8 @@ impl Finding {
         self
     }
 
-    /// With the destructive call `call` `{ key: value }` as its candidate
-    /// remedy `id`.
+    /// With the destructive call `call` `{ key: value, force: true }` as its
+    /// candidate remedy `id`.
     pub(super) fn candidate(
         mut self,
         id: &'static str,
@@ -79,7 +79,10 @@ impl Finding {
         let impact = format!("removes {key} {value} and what it holds");
         let step = Step {
             call,
-            args: SdkValue::map([(key, SdkValue::text(value))]),
+            args: SdkValue::map([
+                (key, SdkValue::text(value)),
+                ("force", SdkValue::Bool(true)),
+            ]),
             safety: Safety::Destructive,
         };
         self.candidate = Some(Candidate { id, step, impact });

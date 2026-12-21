@@ -1,7 +1,7 @@
 //! The doctor's answers (layerfs-project#227 §3.2): the short form
 //! (`{"ok":true}` when every node is `ok` or `notice`, otherwise the nested
 //! path to each node that is not, each with `status`, `check`, `message`
-//! and `fix`), the long form (`--detail`: every walked node with its
+//! and `fix` or `no_fix_reason`), the long form (`--detail`: every walked node with its
 //! status, rollup, evidence, remedy or `no_fix_reason`, and
 //! `observed_at`, `took_ms` at the root), and `--fail-on`.
 //!
@@ -149,6 +149,12 @@ fn path(walked: &Walked, argv: &Argv<'_>) -> Option<SdkValue> {
         }
         if let Some(fix) = (verdict.remedy.as_ref()).and_then(|remedy| fix(remedy, argv)) {
             fields.push(field("fix", SdkValue::Text(fix)));
+        } else if verdict.remedy.is_none()
+            && matches!(verdict.status, Status::Warning | Status::Error)
+        {
+            if let Some(reason) = &verdict.no_fix_reason {
+                fields.push(field("no_fix_reason", SdkValue::text(reason)));
+            }
         }
         fields.extend(unchecked(verdict));
     }

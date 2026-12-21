@@ -177,7 +177,7 @@ fn a_sqlite_project_without_its_manifest_is_project_manifest() {
 }
 
 #[test]
-fn a_bucket_doctor_sends_no_progress_and_writes_nothing() {
+fn a_bucket_doctor_sends_progress_and_writes_nothing() {
     let home = tempdir("bucket");
     init(&home);
     write_entity(
@@ -187,12 +187,16 @@ fn a_bucket_doctor_sends_no_progress_and_writes_nothing() {
     .unwrap();
     let (answer, events) = call(&home, "backup.doctor", &[("bucket", t("b1"))]);
     let answer = answer.unwrap();
-    assert!(events.is_empty(), "backup doctor sends no progress");
+    assert_eq!(events.len(), 1, "one node, one event");
     // a record with no address or key cannot be reached
     let found = node(&answer, "bucket:b1");
     assert_eq!(status(found), "error", "{answer:?}");
     let check = found.get_text("check").unwrap_or("");
     assert!(check.starts_with("bucket."), "{found:?}");
+    assert!(
+        found.get_text("no_fix_reason").is_some(),
+        "short form includes no_fix_reason: {found:?}"
+    );
     let report = long(&home, "backup.doctor", &[("bucket", t("b1"))]);
     check_root("backup.doctor", &report, "bucket:b1");
     let _ = std::fs::remove_dir_all(home);

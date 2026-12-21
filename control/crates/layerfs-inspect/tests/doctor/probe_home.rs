@@ -67,7 +67,7 @@ fn verdict(home: &Path) -> Verdict {
 
 /// A verdict keeps the contract: ok has nothing else; a finding names a
 /// check of the home, a message and evidence, and an error or warning has
-/// no remedy (none is proven) and a `no_fix_reason`.
+/// either a proven remedy or a non-empty `no_fix_reason`.
 fn shape(found: &Verdict) {
     match found.status {
         Status::Ok => {
@@ -91,9 +91,12 @@ fn shape(found: &Verdict) {
                 .as_deref()
                 .is_some_and(|m| !m.is_empty() && !m.contains('\n')));
             assert_ne!(found.evidence, SdkValue::Null, "{found:?}");
-            assert!(found.remedy.is_none(), "{found:?}");
-            let reason = found.no_fix_reason.as_deref().unwrap_or_default();
-            assert!(!reason.is_empty(), "{found:?}");
+            if found.remedy.is_some() {
+                assert!(found.no_fix_reason.is_none(), "{found:?}");
+            } else {
+                let reason = found.no_fix_reason.as_deref().unwrap_or_default();
+                assert!(!reason.is_empty(), "{found:?}");
+            }
         }
     }
 }
@@ -476,6 +479,29 @@ fn an_orphan_project_folder_is_an_error_whose_delete_is_not_proven() {
         .unwrap()
         .contains("project delete"));
     assert!(orphan.exists(), "the probe removed the entry");
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_dangling_sandbox_emits_the_proven_remove_dangling_remedy() {
+    let home = marked(layerfs_home::disk::LAYOUT_VERSION);
+    let daemon = SdkValue::map([("store", t("gone")), ("state", t("started"))]);
+    let sandbox = SdkValue::map([
+        ("layout", SdkValue::Int(4)),
+        ("name", t("sx")),
+        ("machine", t(HOST_MACHINE)),
+        ("id", t("sx")),
+        ("daemons", SdkValue::List(vec![daemon])),
+    ]);
+    write_entity(&paths::sandbox_record(&home, "sx"), &sandbox).unwrap();
+    let found = verdict(&home);
+    is(&found, Status::Error, "home.record");
+    let remedy = found.remedy.expect("sandbox.remove_dangling remedy");
+    assert_eq!(remedy.id, "sandbox.remove_dangling");
+    assert_eq!(remedy.steps.len(), 1);
+    assert_eq!(remedy.steps[0].call, "sandbox.remove");
+    assert_eq!(remedy.steps[0].args.get_text("sandbox"), Some("sx"));
+    assert!(found.no_fix_reason.is_none());
     std::fs::remove_dir_all(home).unwrap();
 }
 

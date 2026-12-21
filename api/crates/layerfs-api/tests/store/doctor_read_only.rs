@@ -174,8 +174,13 @@ fn a_dead_operation_stays_for_the_maintenance_call_that_settles_it() {
             Some("store.compact"),
             "{node:?}"
         );
-        let why = node.get_text("no_fix_reason").unwrap_or_default();
-        assert!(why.contains("layerfs store compact shop"), "{node:?}");
+        let remedy = node.get("remedy").expect("proven remedy");
+        assert_eq!(
+            remedy.get_text("id"),
+            Some("store.leftovers.compact"),
+            "{node:?}"
+        );
+        assert!(node.get("no_fix_reason").is_none(), "{node:?}");
     }
 }
 

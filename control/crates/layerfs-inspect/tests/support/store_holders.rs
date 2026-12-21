@@ -254,8 +254,7 @@ pub fn holders(verdict: &Verdict) -> Vec<SdkValue> {
     }
 }
 
-/// Runs remedy step `step` as an SDK runs `store.repair_mount_holders`
-/// (the call's `run`: its arguments into one repair request); its answer.
+/// Runs remedy step `step` as an SDK runs its declared call; its answer.
 pub fn run_step(home: &Path, step: &layerfs_inspect::doctor::remedy::Step) -> SdkValue {
     try_step(home, step).unwrap_or_else(|refusal| panic!("{step:?}: {refusal:?}"))
 }
@@ -264,18 +263,54 @@ pub fn try_step(
     home: &Path,
     step: &layerfs_inspect::doctor::remedy::Step,
 ) -> Result<SdkValue, SdkRefusal> {
-    use layerfs_store::admin::with_users::{repair, RepairRequest};
-    assert_eq!(step.call, "store.repair_mount_holders", "{step:?}");
     let text = |name: &str| step.args.get_text(name).map(str::to_owned);
-    let request = RepairRequest {
-        project: text("project").unwrap_or_default(),
-        branch: text("branch").unwrap_or_default(),
-        action: text("action").unwrap_or_default(),
-        op: text("op"),
-        expect_dead: step.args.get_bool("expect_dead"),
-        ..RepairRequest::default()
+    let answer = match step.call {
+        "store.repair_mount_holders" => {
+            use layerfs_store::admin::with_users::{repair, RepairRequest};
+            let request = RepairRequest {
+                project: text("project").unwrap_or_default(),
+                branch: text("branch").unwrap_or_default(),
+                action: text("action").unwrap_or_default(),
+                op: text("op"),
+                expect_dead: step.args.get_bool("expect_dead"),
+                ..RepairRequest::default()
+            };
+            repair(home, &request)
+        }
+        "sandbox.remove" => {
+            let mut sink = |_| {};
+            let mut events = layerfs_home::reply::events::Events::new(&mut sink);
+            let request = layerfs_sandbox::family::RemoveRequest {
+                name: text("sandbox").unwrap_or_default(),
+                force: step.args.get_bool("force"),
+            };
+            layerfs_sandbox::family::remove(home, &mut events, &request, local)
+                .map(|_| SdkValue::map([("ok", SdkValue::Bool(true))]))
+        }
+        "store.compact" => {
+            let mut sink = |_| {};
+            let mut events = layerfs_home::reply::events::Events::new(&mut sink);
+            let store = layerfs_home::names::StoreName::parse(&text("store").unwrap_or_default())?;
+            layerfs_store::admin::with_users::compact(
+                home,
+                &mut events,
+                &store,
+                &layerfs_sandbox::users::STORE,
+            )
+        }
+        "store.upgrade" => {
+            let mut sink = |_| {};
+            let mut events = layerfs_home::reply::events::Events::new(&mut sink);
+            let store = layerfs_home::names::StoreName::parse(&text("store").unwrap_or_default())?;
+            layerfs_store::admin::with_users::upgrade(
+                home,
+                &mut events,
+                &store,
+                &layerfs_sandbox::users::STORE,
+            )
+        }
+        other => panic!("unexpected remedy step call: {other} ({step:?})"),
     };
-    let answer = repair(home, &request);
     layerfs_store::admin::open::close::close_idle(Duration::ZERO);
     answer
 }

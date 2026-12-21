@@ -234,11 +234,19 @@ fn removed(
         );
         return forget(&home, events, name, container, Worker::Ask, local);
     }
-    // a Sandbox on a machine whose record has no 2.0 name (RV3 FAIL 1), or
-    // whose VM a live read found missing: nothing on that machine is
-    // reached, its worker included, and neither proves its runtime gone
+    // a Sandbox on a machine that has no record in this home, whose record
+    // has no 2.0 name (RV3 FAIL 1), or whose VM a live read found missing:
+    // nothing on that machine is reached, its worker included, and neither
+    // proves its runtime gone
     let machine = found.machine();
     let on = layerfs_machine::record::machine::MachineRecord::read(&home, machine)?;
+    if on.is_none() && !machine.is_empty() && !layerfs_home::names::BUILT_IN.contains(&machine) {
+        let first = format!(
+            "machine {machine} has no record in this home, so nothing on it was touched: \
+             only the Sandbox's record was removed"
+        );
+        return forget(&home, events, name, first, Worker::Skip, local);
+    }
     if let Some(on) = on.filter(|record| record.gone()) {
         let first = match on.nameless() {
             true => format!(

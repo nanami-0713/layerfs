@@ -12,10 +12,10 @@
 //!
 //! One verdict per node: the checks run in [`CHECKS`](super::CHECKS) order
 //! and an error, warning or `not_checked` ends the probe; a notice does
-//! not, and a later error or warning outranks it ([`Findings`]). Only the
-//! mount holders' finding has a proven remedy; every other finding answers
-//! `no_fix_reason` (D6). An orphan holder is an error on the Store but
-//! blocks nothing below it: projects depend on the Store's connection.
+//! not, and a later error or warning outranks it ([`Findings`]). Findings
+//! with a proof in `PROOFS` carry a proven remedy; every other finding
+//! answers `no_fix_reason` (D6). An orphan holder is an error on the Store
+//! but blocks nothing below it: projects depend on the Store's connection.
 pub mod leftovers;
 pub mod mount_holders;
 mod postgresql;
@@ -26,3 +26,4 @@ pub mod worker;
 
 pub(crate) use run::Findings;
 pub use run::{probe, BACKUP, CONNECTION, FORMAT, IDENTITY, LEFTOVERS, MOUNT_HOLDERS};
+pub use sqlite::{FORMAT_REMEDY, UPGRADE_CALL};
