@@ -630,3 +630,322 @@ fn a_filtered_list_leaves_out_unrelated_lost_sandboxes() {
         ["lost-mine", "lost-other", "on-stopped"]
     );
 }
+
+enum MockWorkerReply {
+    Records(PathBuf),
+    Refuse(&'static str),
+}
+
+struct MockRemote {
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockRemote {
+    fn spawn(
+        home: &Path,
+        machine: &str,
+        calls: usize,
+        delay: std::time::Duration,
+        expected_home_id: Option<&str>,
+        reply: MockWorkerReply,
+    ) -> Self {
+        use layerfs_home::disk::write_record;
+        use layerfs_machine::route::{read_frame, write_frame, Hello};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        write_record(
+            &paths::machine_record(home, machine),
+            &SdkValue::map([
+                ("name", SdkValue::text(machine)),
+                ("platform", SdkValue::text("lima")),
+                (
+                    "vm_name",
+                    SdkValue::text(format!("layerfs-00000000-{machine}")),
+                ),
+                ("state", SdkValue::text("running")),
+            ]),
+        )
+        .unwrap();
+        let secret = format!(
+            "0123456789abcdef0123456789ab{:04x}",
+            listener.local_addr().unwrap().port()
+        );
+        write_record(
+            &paths::worker_record(home, machine),
+            &SdkValue::map([
+                (
+                    "address",
+                    SdkValue::text(listener.local_addr().unwrap().to_string()),
+                ),
+                ("secret", SdkValue::text(&secret)),
+            ]),
+        )
+        .unwrap();
+        let expected_home_id = expected_home_id.map(str::to_owned);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..calls {
+                let until = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((s, _)) => break s,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < until =>
+                        {
+                            std::thread::sleep(Duration::from_millis(1))
+                        }
+                        Err(e) => panic!("accept: {e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert_eq!(
+                    read_frame(&mut socket).unwrap().unwrap().get_text("secret"),
+                    Some(secret.as_str())
+                );
+                write_frame(&mut socket, &Hello::own().to_frame()).unwrap();
+                let request = read_frame(&mut socket).unwrap().unwrap();
+                assert_eq!(request.get_text("op"), Some(layerfs_workspace::list::OP));
+                if let Some(expected) = expected_home_id.as_deref() {
+                    assert_eq!(request.get_text("home_id"), Some(expected));
+                }
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                let frame = match &reply {
+                    MockWorkerReply::Records(root) => {
+                        let args = request.get("args").unwrap();
+                        let answer = in_worker(root, args).unwrap();
+                        SdkValue::map([("value", answer)])
+                    }
+                    MockWorkerReply::Refuse(message) => SdkValue::map([(
+                        "refused",
+                        SdkValue::map([
+                            ("code", SdkValue::text("Failed")),
+                            ("message", SdkValue::text(*message)),
+                        ]),
+                    )]),
+                };
+                write_frame(&mut socket, &frame).unwrap();
+            }
+        });
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    fn join(mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.join().unwrap();
+        }
+    }
+}
+
+impl Drop for MockRemote {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn multi_machine_workers_run_in_parallel_and_propagate_home_id() {
+    use std::time::{Duration, Instant};
+
+    let fx = Fixture::new("parallel-fanout");
+    let delay = Duration::from_millis(250);
+    let expected_home_id = "0123456789abcdef0123456789abcdef";
+    let mut workers = Vec::new();
+    let mut worker_roots = Vec::new();
+    for (idx, machine) in ["m1", "m2", "m3", "m4"].iter().enumerate() {
+        let root = Fixture::new(&format!("parallel-fanout-{machine}"));
+        let s1 = format!("s{idx}a");
+        let s2 = format!("s{idx}b");
+        fx.sandbox(&s1, machine);
+        fx.sandbox(&s2, machine);
+        root.record(&s1, idx * 2 + 1, Some("w1"), "/w1");
+        root.record(&s2, idx * 2 + 2, Some("w2"), "/w2");
+        workers.push(MockRemote::spawn(
+            &fx.0,
+            machine,
+            1,
+            delay,
+            Some(expected_home_id),
+            MockWorkerReply::Records(root.0.clone()),
+        ));
+        worker_roots.push(root);
+    }
+
+    let _home = layerfs_home::disk::guest::sent(Some(expected_home_id));
+    let started = Instant::now();
+    let answer = list(&fx.0, &ListRequest::default()).unwrap();
+    let elapsed = started.elapsed();
+
+    for worker in workers {
+        worker.join();
+    }
+
+    // 4 workers * 250ms = 1000ms sequential floor; parallel fan-out finishes
+    // in roughly one worker delay.
+    assert!(
+        elapsed < Duration::from_millis(750),
+        "expected parallel multi-machine fan-out (< 750ms), took {elapsed:?}"
+    );
+    assert_eq!(
+        rows(&answer, "items", "workspace"),
+        ["s0a:w1", "s0b:w2", "s1a:w1", "s1b:w2", "s2a:w1", "s2b:w2", "s3a:w1", "s3b:w2"]
+    );
+    assert_eq!(answer.get("next_cursor"), Some(&SdkValue::Null));
+    assert_eq!(answer.get("not_listed"), Some(&SdkValue::List(Vec::new())));
+}
+
+#[test]
+fn mixed_healthy_and_failing_workers_preserve_order_regardless_of_reply_order() {
+    use layerfs_home::disk::write_record;
+    use std::time::Duration;
+
+    let r1 = Fixture::new("mixed-order-m1");
+    let r3 = Fixture::new("mixed-order-m3");
+    r1.record("a", 1, Some("w"), "/a");
+    r1.record("e", 5, Some("w"), "/e");
+    r3.record("c", 3, Some("w"), "/c");
+
+    let run = |case: &str, d1: u64, d2: u64, d3: u64| -> (SdkValue, SdkValue) {
+        let fx = Fixture::new(case);
+
+        // m1 (healthy): sandboxes a, e
+        fx.sandbox("a", "m1");
+        fx.sandbox("e", "m1");
+
+        // m2 (refuses RPC): sandbox b
+        fx.sandbox("b", "m2");
+
+        // m3 (healthy): sandbox c
+        fx.sandbox("c", "m3");
+
+        // m4 (no worker.json -> unreached/route failure): sandbox d
+        write_record(
+            &paths::machine_record(&fx.0, "m4"),
+            &SdkValue::map([
+                ("name", SdkValue::text("m4")),
+                ("platform", SdkValue::text("lima")),
+                ("vm_name", SdkValue::text("layerfs-00000000-m4")),
+                ("state", SdkValue::text("running")),
+            ]),
+        )
+        .unwrap();
+        fx.sandbox("d", "m4");
+
+        // Page 1 asks m1, m2, m3, m4; page 2 resumes after ("c", "w") so m1
+        // ("e"), m3 ("c" >= "c"), and m4 ("d") are asked.
+        let w1 = MockRemote::spawn(
+            &fx.0,
+            "m1",
+            2,
+            Duration::from_millis(d1),
+            None,
+            MockWorkerReply::Records(r1.0.clone()),
+        );
+        let w2 = MockRemote::spawn(
+            &fx.0,
+            "m2",
+            1,
+            Duration::from_millis(d2),
+            None,
+            MockWorkerReply::Refuse("worker m2 refused"),
+        );
+        let w3 = MockRemote::spawn(
+            &fx.0,
+            "m3",
+            2,
+            Duration::from_millis(d3),
+            None,
+            MockWorkerReply::Records(r3.0.clone()),
+        );
+
+        let page1 = list(
+            &fx.0,
+            &ListRequest {
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cursor = page1.get_text("next_cursor").unwrap().to_owned();
+        let page2 = list(
+            &fx.0,
+            &ListRequest {
+                limit: Some(2),
+                cursor: Some(cursor),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        w1.join();
+        w2.join();
+        w3.join();
+        (page1, page2)
+    };
+
+    // Inverted reply timings: first run has m2 fail immediately and m3 beat m1;
+    // second run has m1 finish first and m2 fail last.
+    let (slow_m1_p1, slow_m1_p2) = run("mixed-order-a", 160, 0, 10);
+    let (fast_m1_p1, fast_m1_p2) = run("mixed-order-b", 10, 160, 80);
+
+    assert_eq!(slow_m1_p1, fast_m1_p1);
+    assert_eq!(slow_m1_p2, fast_m1_p2);
+
+    assert_eq!(rows(&slow_m1_p1, "items", "workspace"), ["a:w", "c:w"]);
+    assert_eq!(rows(&slow_m1_p1, "not_listed", "sandbox"), ["b"]);
+    assert_eq!(rows(&slow_m1_p1, "not_listed", "reason"), ["refused"]);
+    assert!(slow_m1_p1.get_text("next_cursor").is_some());
+
+    assert_eq!(rows(&slow_m1_p2, "items", "workspace"), ["e:w"]);
+    assert_eq!(rows(&slow_m1_p2, "not_listed", "sandbox"), ["d"]);
+    assert_eq!(slow_m1_p2.get("next_cursor"), Some(&SdkValue::Null));
+}
+
+#[test]
+fn fanout_handles_more_machines_than_concurrency_cap_without_dropping_any() {
+    use std::time::Duration;
+
+    let fx = Fixture::new("wave-cap");
+    let mut workers = Vec::new();
+    let mut roots = Vec::new();
+    let mut expected = Vec::new();
+    for idx in 0..10 {
+        let machine = format!("m{idx:02}");
+        let sandbox = format!("s{idx:02}");
+        let root = Fixture::new(&format!("wave-cap-{machine}"));
+        fx.sandbox(&sandbox, &machine);
+        root.record(&sandbox, idx + 1, Some("w"), "/w");
+        workers.push(MockRemote::spawn(
+            &fx.0,
+            &machine,
+            1,
+            Duration::from_millis(15),
+            None,
+            MockWorkerReply::Records(root.0.clone()),
+        ));
+        roots.push(root);
+        expected.push(format!("{sandbox}:w"));
+    }
+
+    let answer = list(&fx.0, &ListRequest::default()).unwrap();
+    for worker in workers {
+        worker.join();
+    }
+    assert_eq!(rows(&answer, "items", "workspace"), expected);
+    assert_eq!(answer.get("next_cursor"), Some(&SdkValue::Null));
+    assert_eq!(answer.get("not_listed"), Some(&SdkValue::List(Vec::new())));
+}
