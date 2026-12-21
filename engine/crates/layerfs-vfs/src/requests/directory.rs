@@ -44,15 +44,18 @@ impl fmt::Display for Rewound {
     }
 }
 impl std::error::Error for Rewound {}
+struct DirectoryFailureDetail {
+    stream: DirectoryStream,
+    batch: Option<KernelDirectoryBatch>,
+    prefix: Option<(usize, bool)>,
+}
 /// The exact failed step and the request's identity. Nothing is owned in the
 /// engine: a reading visit records nothing, and a publication that failed
 /// or whose outcome is unknown is never repeated.
 pub struct DirectoryFailure {
     pub reason: ServiceError,
     pub provider: Option<ServiceError>,
-    stream: DirectoryStream,
-    batch: Option<KernelDirectoryBatch>,
-    prefix: Option<(usize, bool)>,
+    detail: Box<DirectoryFailureDetail>,
 }
 impl DirectoryFailure {
     fn new(
@@ -67,28 +70,30 @@ impl DirectoryFailure {
         Self {
             reason,
             provider,
-            stream,
-            batch,
-            prefix: None,
+            detail: Box::new(DirectoryFailureDetail {
+                stream,
+                batch,
+                prefix: None,
+            }),
         }
     }
-    pub const fn mount(&self) -> KernelMount {
-        self.stream.mount
+    pub fn mount(&self) -> KernelMount {
+        self.detail.stream.mount
     }
-    pub const fn request(&self) -> u64 {
-        self.stream.request
+    pub fn request(&self) -> u64 {
+        self.detail.stream.request
     }
     /// The batch whose reply conversion or publication failed.
     pub fn offered(&self) -> Option<&KernelDirectoryBatch> {
-        self.batch.as_ref()
+        self.detail.batch.as_ref()
     }
     /// Requested accepted count and whether the publication port was invoked.
     /// Actual admission/effect is described by the original service outcome.
-    pub const fn prefix(&self) -> Option<(usize, bool)> {
-        self.prefix
+    pub fn prefix(&self) -> Option<(usize, bool)> {
+        self.detail.prefix
     }
     fn with_prefix(mut self, accepted: usize, attempted: bool) -> Self {
-        self.prefix = Some((accepted, attempted));
+        self.detail.prefix = Some((accepted, attempted));
         self
     }
     /// The mount's stopped fence refused the failed step before its attempt.
@@ -126,13 +131,13 @@ impl fmt::Debug for DirectoryFailure {
         f.debug_struct("DirectoryFailure")
             .field("reason", &self.reason)
             .field("provider", &self.provider)
-            .field("mount", &self.stream.mount)
-            .field("request", &self.stream.request)
-            .field("serial", &self.stream.serial)
-            .field("handle", &self.stream.handle)
-            .field("offset", &self.stream.offset)
-            .field("batch", &self.batch)
-            .field("prefix", &self.prefix)
+            .field("mount", &self.detail.stream.mount)
+            .field("request", &self.detail.stream.request)
+            .field("serial", &self.detail.stream.serial)
+            .field("handle", &self.detail.stream.handle)
+            .field("offset", &self.detail.stream.offset)
+            .field("batch", &self.detail.batch)
+            .field("prefix", &self.detail.prefix)
             .finish()
     }
 }

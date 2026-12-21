@@ -534,7 +534,7 @@ fn a_writeback_install_refuses_a_changed_file_the_kernel_references_and_installs
     // After the held check the kernel looks up the file and the directory.
     assert_eq!(value(&b, mount, 1, lookup(1, "file")).serial, 2);
     assert_eq!(value(&b, mount, 1, lookup(1, "cache")).serial, 6);
-    let (error, prepared) = b
+    let (error, prepared) = *b
         .workspace
         .install_prepared_base(&b.overlay, prepared)
         .expect_err("a referenced changed file refuses the install");

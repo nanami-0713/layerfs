@@ -72,7 +72,7 @@ pub struct KernelMutation {
 pub struct MutationFailure {
     pub reason: ServiceError,
     pub provider: Option<ServiceError>,
-    custody: Custody,
+    custody: Box<Custody>,
 }
 /// An attempted owner job whose original result is not a usable answer.
 #[derive(Debug)]
@@ -116,7 +116,7 @@ impl MutationFailure {
         Self {
             reason,
             provider,
-            custody,
+            custody: Box::new(custody),
         }
     }
     pub fn request(&self) -> &MutationRequest {
@@ -124,7 +124,7 @@ impl MutationFailure {
     }
     /// A ticket still owed its reply-attempt release. The mutation it covers
     /// is published and stays published.
-    pub const fn publication(&self) -> Option<Publication> {
+    pub fn publication(&self) -> Option<Publication> {
         self.custody.publication
     }
     pub fn outcome(&self) -> Option<&KernelMutationOutcome> {
@@ -153,7 +153,7 @@ impl MutationFailure {
         custody.receipt = None;
         match custody.release().await {
             Ok(()) => Ok(()),
-            Err(reason) => Err(MutationFailure::new(reason, custody)),
+            Err(reason) => Err(MutationFailure::new(reason, *custody)),
         }
     }
 }

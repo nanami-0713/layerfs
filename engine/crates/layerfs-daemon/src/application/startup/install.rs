@@ -17,7 +17,7 @@ impl Application {
         connection: &mut Connection,
         manifest: StoreManifest,
         slot: usize,
-    ) -> Result<bool, ConnectionFailure> {
+    ) -> Result<bool, Box<ConnectionFailure>> {
         let admitted = {
             let mut state = self.state.lock();
             match state.startup.phase {
@@ -38,32 +38,35 @@ impl Application {
                 os_code: None,
                 detail: "one original installer already admitted; no resume/replay".into(),
             });
-            let bytes = refusal.encode().map_err(|cause| ConnectionFailure {
-                slot,
-                received: None,
-                original: None,
-                cause: ApplicationError::Protocol(cause),
-                fence_error: None,
-                diagnostic_error: None,
+            let bytes = refusal.encode().map_err(|cause| {
+                Box::new(ConnectionFailure {
+                    slot,
+                    received: None,
+                    original: None,
+                    cause: ApplicationError::Protocol(cause),
+                    fence_error: None,
+                    diagnostic_error: None,
+                })
             })?;
-            connection
-                .send
-                .send(&bytes)
-                .map_err(|cause| ConnectionFailure {
+            connection.send.send(&bytes).map_err(|cause| {
+                Box::new(ConnectionFailure {
                     slot,
                     received: None,
                     original: None,
                     cause: ApplicationError::Channel(cause),
                     fence_error: None,
                     diagnostic_error: None,
-                })?;
-            connection.send.close().map_err(|cause| ConnectionFailure {
-                slot,
-                received: None,
-                original: None,
-                cause: ApplicationError::Channel(cause),
-                fence_error: None,
-                diagnostic_error: None,
+                })
+            })?;
+            connection.send.close().map_err(|cause| {
+                Box::new(ConnectionFailure {
+                    slot,
+                    received: None,
+                    original: None,
+                    cause: ApplicationError::Channel(cause),
+                    fence_error: None,
+                    diagnostic_error: None,
+                })
             })?;
             return Ok(false);
         }
@@ -131,8 +134,8 @@ impl Application {
         }
     }
     /// An install refused before any effect: a `cache_bytes` wider than `usize`.
-    fn refused(&self, slot: usize) -> ConnectionFailure {
-        ConnectionFailure {
+    fn refused(&self, slot: usize) -> Box<ConnectionFailure> {
+        Box::new(ConnectionFailure {
             slot,
             received: None,
             original: None,
@@ -142,6 +145,6 @@ impl Application {
             )),
             fence_error: None,
             diagnostic_error: None,
-        }
+        })
     }
 }

@@ -253,7 +253,7 @@ impl Service {
                     BindError::NoSuchBranch(name) => Some(missing_branch(name)),
                     _ => None,
                 };
-                let failure = Failure::Bind(Box::new(value));
+                let failure = Failure::Bind(value);
                 let mut withdrawn = false;
                 if phase != BindPhase::Open || !failure.uncertain() {
                     // The original bind proves no local ownership was created.

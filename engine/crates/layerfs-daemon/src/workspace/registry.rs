@@ -276,8 +276,8 @@ impl Service {
     pub(crate) fn close_bound(&self) {
         let workspaces: Vec<Arc<BoundWorkspace>> = match self.entries.lock() {
             Ok(mut entries) => std::mem::take(&mut *entries)
-                .into_iter()
-                .filter_map(|(_, entry)| match entry {
+                .into_values()
+                .filter_map(|entry| match entry {
                     Entry::Bound(binding) => Some(binding.workspace),
                     Entry::Binding => None,
                 })

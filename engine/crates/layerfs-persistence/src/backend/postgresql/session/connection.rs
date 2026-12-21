@@ -601,7 +601,7 @@ impl Session {
         Ok(Self {
             admission: Admission::default(),
             state: Mutex::new(State {
-                client: super::driver::Driver::Ordinary(client),
+                client: super::driver::Driver::Ordinary(Box::new(client)),
                 statements: HashMap::new(),
                 quarantined: false,
                 // The connection; the open's check reads the server version.
@@ -849,7 +849,7 @@ impl Session {
         let peer = Arc::new(Session {
             admission: Admission::default(),
             state: Mutex::new(State {
-                client: super::driver::Driver::Ordinary(client),
+                client: super::driver::Driver::Ordinary(Box::new(client)),
                 statements: HashMap::new(),
                 quarantined: false,
                 work: SqlWork {

@@ -48,6 +48,16 @@ struct Reply {
     answer: Option<(std::result::Result<Outcome, Unreached>, Steps)>,
 }
 
+impl Reply {
+    fn started(&mut self) {
+        self.answer = None;
+    }
+
+    fn finish(mut self, outcome: std::result::Result<Outcome, Unreached>, steps: Steps) {
+        self.answer = Some((outcome, steps));
+    }
+}
+
 impl Drop for Reply {
     fn drop(&mut self) {
         let (outcome, steps) = self.answer.take().unwrap_or_else(|| {
@@ -150,7 +160,7 @@ impl Parts {
         let _ = std::thread::Builder::new()
             .name("layerfs-stage".to_owned())
             .spawn(move || {
-                reply.answer = None;
+                reply.started();
                 if stepping {
                     trace::steps_begin();
                 }
@@ -160,7 +170,7 @@ impl Parts {
                 } else {
                     Vec::new()
                 };
-                reply.answer = Some((outcome, steps));
+                reply.finish(outcome, steps);
             });
         while let Ok(answer) = self.answers.try_recv() {
             self.record(events, answer);

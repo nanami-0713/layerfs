@@ -86,8 +86,8 @@ pub(crate) struct Prepared {
 }
 
 pub(crate) enum Driver {
-    Ordinary(Ordinary),
-    Diagnostic(Diagnostic),
+    Ordinary(Box<Ordinary>),
+    Diagnostic(Box<Diagnostic>),
     /// An ordinary connection closed by quarantine (`State::quarantine`);
     /// every call is refused as an unknown outcome without reaching a server.
     Closed,
@@ -352,7 +352,7 @@ impl Driver {
                 (client, connection)
             }
         };
-        Ok(Self::Diagnostic(Diagnostic {
+        Ok(Self::Diagnostic(Box::new(Diagnostic {
             client,
             connection,
             runtime,
@@ -363,7 +363,7 @@ impl Driver {
             stopped,
             cleanup_until: Default::default(),
             peer_config,
-        }))
+        })))
     }
     pub(crate) fn set_diagnostic_deadline(&mut self, deadline: Option<Instant>) {
         if let Self::Diagnostic(client) = self {

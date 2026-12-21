@@ -44,7 +44,10 @@ fn write_capacity_notice(stream: &mut TcpStream, notice: &AdmissionNotice) {
 
 /// A synthetic failure for a worker that panicked: bounded, and recorded
 /// through the same one-finish path as any other failure.
-fn panic_failure(ticket: SlotTicket, payload: Box<dyn std::any::Any + Send>) -> ConnectionFailure {
+fn panic_failure(
+    ticket: SlotTicket,
+    payload: Box<dyn std::any::Any + Send>,
+) -> Box<ConnectionFailure> {
     let message = payload
         .downcast_ref::<&str>()
         .map(|text| (*text).to_owned())
@@ -59,14 +62,14 @@ fn panic_failure(ticket: SlotTicket, payload: Box<dyn std::any::Any + Send>) -> 
         message.truncate(end);
         message.push('…');
     }
-    ConnectionFailure {
+    Box::new(ConnectionFailure {
         slot: ticket.index,
         received: None,
         original: None,
         cause: ApplicationError::Worker(message),
         fence_error: None,
         diagnostic_error: None,
-    }
+    })
 }
 
 /// Owns one admission ticket. Exactly one `finish` happens: the explicit
@@ -79,7 +82,7 @@ struct SlotGuard {
 }
 
 impl SlotGuard {
-    fn finish(&mut self, result: Result<(), ConnectionFailure>) {
+    fn finish(&mut self, result: Result<(), Box<ConnectionFailure>>) {
         if self.done {
             return;
         }
@@ -88,7 +91,7 @@ impl SlotGuard {
         // Classify and build the bounded record before taking the state lock.
         let result = result.map_err(|failure| Failed {
             disposition: disposition(&failure, self.ticket, &self.owner, now),
-            failure,
+            failure: *failure,
         });
         let finished = {
             let mut state = self.application.state.lock();
@@ -110,14 +113,14 @@ impl SlotGuard {
 impl Drop for SlotGuard {
     fn drop(&mut self) {
         if !self.done {
-            self.finish(Err(ConnectionFailure {
+            self.finish(Err(Box::new(ConnectionFailure {
                 slot: self.ticket.index,
                 received: None,
                 original: None,
                 cause: ApplicationError::Worker("dropped before completion".to_owned()),
                 fence_error: None,
                 diagnostic_error: None,
-            }));
+            })));
         }
     }
 }
@@ -380,18 +383,24 @@ impl Application {
         }
     }
 
-    fn connection(&self, stream: TcpStream, ticket: SlotTicket) -> Result<(), ConnectionFailure> {
+    fn connection(
+        &self,
+        stream: TcpStream,
+        ticket: SlotTicket,
+    ) -> Result<(), Box<ConnectionFailure>> {
         let slot = ticket.index;
         let timeout = Some(Duration::from_millis(u64::from(
             self.setup.limits.handshake_ms,
         )));
-        let socket_failure = |cause| ConnectionFailure {
-            slot,
-            received: None,
-            original: None,
-            cause: ApplicationError::Io(cause),
-            fence_error: None,
-            diagnostic_error: None,
+        let socket_failure = |cause| {
+            Box::new(ConnectionFailure {
+                slot,
+                received: None,
+                original: None,
+                cause: ApplicationError::Io(cause),
+                fence_error: None,
+                diagnostic_error: None,
+            })
         };
         stream.set_read_timeout(timeout).map_err(socket_failure)?;
         stream.set_write_timeout(timeout).map_err(socket_failure)?;
@@ -399,27 +408,29 @@ impl Application {
         let settings = stream.try_clone().map_err(socket_failure)?;
         let mut connection =
             transport::accept(stream, &self.setup.private_key, self.setup.control_peer).map_err(
-                |cause| ConnectionFailure {
-                    slot,
-                    received: None,
-                    original: None,
-                    cause: ApplicationError::Channel(cause),
-                    fence_error: None,
-                    diagnostic_error: None,
+                |cause| {
+                    Box::new(ConnectionFailure {
+                        slot,
+                        received: None,
+                        original: None,
+                        cause: ApplicationError::Channel(cause),
+                        fence_error: None,
+                        diagnostic_error: None,
+                    })
                 },
             )?;
         // Publish one socket fence so the accept loop can reclaim this slot
         // when its worker parks in `receive()` past `idle_ttl` (#547).
-        let fence = connection
-            .close_handle()
-            .map_err(|cause| ConnectionFailure {
+        let fence = connection.close_handle().map_err(|cause| {
+            Box::new(ConnectionFailure {
                 slot,
                 received: None,
                 original: None,
                 cause: ApplicationError::Channel(cause),
                 fence_error: None,
                 diagnostic_error: None,
-            })?;
+            })
+        })?;
         self.set_fence(ticket, fence);
         let mut first = true;
         loop {
@@ -433,14 +444,14 @@ impl Application {
                 let bytes = match connection.receive.receive() {
                     Ok(bytes) => bytes,
                     Err(cause) => {
-                        return Err(ConnectionFailure {
+                        return Err(Box::new(ConnectionFailure {
                             slot,
                             received: None,
                             original: None,
                             cause: ApplicationError::Channel(cause),
                             fence_error: None,
                             diagnostic_error: None,
-                        })
+                        }))
                     }
                 };
                 match InitialRecord::decode(bytes) {
@@ -448,14 +459,14 @@ impl Application {
                     Err(cause) => {
                         let received = Some(bytes.to_vec());
                         let fence_error = connection.send.close().err();
-                        return Err(ConnectionFailure {
+                        return Err(Box::new(ConnectionFailure {
                             slot,
                             received,
                             original: None,
                             cause: ApplicationError::Protocol(cause),
                             fence_error,
                             diagnostic_error: None,
-                        });
+                        }));
                     }
                 }
             };
@@ -534,14 +545,14 @@ impl Application {
                             if frees {
                                 self.quiet.note();
                             }
-                            return Err(ConnectionFailure {
+                            return Err(Box::new(ConnectionFailure {
                                 slot,
                                 received: None,
                                 original: None,
                                 cause: ApplicationError::Control(cause),
                                 fence_error: None,
                                 diagnostic_error,
-                            });
+                            }));
                         }
                     };
                     if let Some(token) = committed {
@@ -551,34 +562,32 @@ impl Application {
                         self.quiet.note();
                     }
                     if let Some(error) = diagnostic_error {
-                        return Err(ConnectionFailure {
+                        return Err(Box::new(ConnectionFailure {
                             slot,
                             received: None,
                             original: None,
                             cause: ApplicationError::RetainedControl(Box::new(served)),
                             fence_error: connection.send.close().err(),
                             diagnostic_error: Some(error),
-                        });
+                        }));
                     }
                     // A failed operation with unresolved custody is held, not
                     // dropped merely because its refusal was sent successfully.
                     if let Err(cause) = &served.outcome {
                         if cause.uncertain() {
-                            return Err(ConnectionFailure {
+                            return Err(Box::new(ConnectionFailure {
                                 slot,
                                 received: None,
                                 original: None,
                                 cause: ApplicationError::RetainedControl(Box::new(served)),
                                 fence_error: connection.send.close().err(),
                                 diagnostic_error: None,
-                            });
+                            }));
                         }
                     }
                     if session_end {
-                        connection
-                            .receive
-                            .wait_peer_end()
-                            .map_err(|ending| ConnectionFailure {
+                        connection.receive.wait_peer_end().map_err(|ending| {
+                            Box::new(ConnectionFailure {
                                 slot,
                                 received: ending.received.map(|byte| vec![byte]),
                                 original: None,
@@ -588,18 +597,21 @@ impl Application {
                                 },
                                 fence_error: None,
                                 diagnostic_error: None,
-                            })?;
+                            })
+                        })?;
                         return Ok(());
                     }
                     drop(served);
                     if reserved_refusal || recovery_served {
-                        connection.send.close().map_err(|cause| ConnectionFailure {
-                            slot,
-                            received: None,
-                            original: None,
-                            cause: ApplicationError::Channel(cause),
-                            fence_error: None,
-                            diagnostic_error: None,
+                        connection.send.close().map_err(|cause| {
+                            Box::new(ConnectionFailure {
+                                slot,
+                                received: None,
+                                original: None,
+                                cause: ApplicationError::Channel(cause),
+                                fence_error: None,
+                                diagnostic_error: None,
+                            })
                         })?;
                         return Ok(());
                     }

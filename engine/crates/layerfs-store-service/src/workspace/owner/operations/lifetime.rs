@@ -145,9 +145,12 @@ impl OwnerClient {
             }
             workspace
                 .install_prepared_base(db, input)
-                .map_err(|(cause, input)| OwnerError::Install {
-                    cause: Box::new(cause),
-                    input: Box::new(input),
+                .map_err(|boxed| {
+                    let (cause, input) = *boxed;
+                    OwnerError::Install {
+                        cause: Box::new(cause),
+                        input: Box::new(input),
+                    }
                 })
         })
         .map(|(value, _)| value)

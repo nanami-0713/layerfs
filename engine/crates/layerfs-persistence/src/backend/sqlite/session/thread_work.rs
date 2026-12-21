@@ -44,7 +44,7 @@ pub fn take_statement_profile() -> Vec<(String, StatementCost)> {
         .unwrap_or_default()
         .into_iter()
         .collect();
-    rows.sort_by(|left, right| right.1.wall_ns.cmp(&left.1.wall_ns));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.1.wall_ns));
     rows
 }
 

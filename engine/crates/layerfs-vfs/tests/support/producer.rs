@@ -230,7 +230,7 @@ impl Built {
             .unwrap();
         b.workspace
             .install_prepared_base(&b.overlay, prepared)
-            .map_err(|(error, _)| error)
+            .map_err(|boxed| boxed.0)
             .unwrap();
         assert_eq!(b.workspace.base().unwrap().identity(), self.root);
         release(b, self.taken, self.custody);

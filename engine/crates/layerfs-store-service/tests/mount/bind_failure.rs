@@ -35,7 +35,7 @@ fn bind(
     fixture: &Fixture,
     branch: BranchId,
     id: u8,
-) -> Result<(), layerfs_store_service::store::BindRefusal> {
+) -> Result<(), Box<layerfs_store_service::store::BindRefusal>> {
     fixture
         .service
         .store

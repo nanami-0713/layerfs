@@ -89,22 +89,22 @@ impl Workspace {
         &self,
         overlay: &Overlay,
         prepared: PreparedBase,
-    ) -> Result<(), (WorkspaceError, PreparedBase)> {
+    ) -> Result<(), Box<(WorkspaceError, PreparedBase)>> {
         if prepared.capture.engine() != self.route().engine() {
-            return Err((OverlayError::Stale.into(), prepared));
+            return Err(Box::new((OverlayError::Stale.into(), prepared)));
         }
         let mut base = match self.base.write() {
             Ok(base) => base,
-            Err(_) => return Err((WorkspaceError::BindingPoisoned, prepared)),
+            Err(_) => return Err(Box::new((WorkspaceError::BindingPoisoned, prepared))),
         };
         if base.identity() != prepared.expected {
-            return Err((
+            return Err(Box::new((
                 WorkspaceError::BaseChanged {
                     expected: prepared.expected.0.to_bytes(),
                     actual: base.identity().0.to_bytes(),
                 },
                 prepared,
-            ));
+            )));
         }
         // A first LOOKUP after the held check would cache the old size of a
         // file the merge changes; owner jobs are serial, so none lands
@@ -112,13 +112,15 @@ impl Workspace {
         if let Some(allowed) = &prepared.kernel {
             match overlay.kernel_referenced_since(&prepared.merged, allowed) {
                 Ok(found) if found.is_empty() => {}
-                Ok(found) => return Err((WorkspaceError::KernelReferenced(found), prepared)),
-                Err(error) => return Err((error.into(), prepared)),
+                Ok(found) => {
+                    return Err(Box::new((WorkspaceError::KernelReferenced(found), prepared)));
+                }
+                Err(error) => return Err(Box::new((error.into(), prepared))),
             }
         }
         if let Err(error) = overlay.install(prepared.capture, prepared.next.identity().0.to_bytes())
         {
-            return Err((error.into(), prepared));
+            return Err(Box::new((error.into(), prepared)));
         }
         // No fallible work follows known SQL success; old immutable plans own
         // their separate client/root and do not observe this pointer change.

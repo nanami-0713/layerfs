@@ -159,11 +159,23 @@ fn initialize(path: &Path, config: ProfileConfig, template: Option<&Path>) -> Cr
         // twice. The set is fixed by source; it does not grow with files,
         // bytes or operations.
         connection.set_prepared_statement_cache_capacity(256);
-        let identity = NEXT_ENGINE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                next.checked_add(1)
-            })
-            .map_err(|_| crate::OverlayError::Invalid("engine identity exhausted"))?;
+        let identity = {
+            let mut current = NEXT_ENGINE.load(Ordering::Relaxed);
+            loop {
+                let next = current
+                    .checked_add(1)
+                    .ok_or(crate::OverlayError::Invalid("engine identity exhausted"))?;
+                match NEXT_ENGINE.compare_exchange_weak(
+                    current,
+                    next,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(prev) => break prev,
+                    Err(observed) => current = observed,
+                }
+            }
+        };
         Ok(Overlay {
             identity,
             connection,

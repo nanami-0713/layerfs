@@ -40,10 +40,11 @@ pub(super) fn search_filters(request: &FileSearch, grep: bool) -> Vec<(&'static 
             ),
             (
                 "fixed",
-                request
-                    .fixed
-                    .then_some(SdkValue::Bool(true))
-                    .unwrap_or_default(),
+                if request.fixed {
+                    SdkValue::Bool(true)
+                } else {
+                    Default::default()
+                },
             ),
             (
                 "before",
@@ -52,17 +53,19 @@ pub(super) fn search_filters(request: &FileSearch, grep: bool) -> Vec<(&'static 
             ("after", request.after.map_or(SdkValue::Null, SdkValue::Int)),
             (
                 "files_only",
-                request
-                    .files_only
-                    .then_some(SdkValue::Bool(true))
-                    .unwrap_or_default(),
+                if request.files_only {
+                    SdkValue::Bool(true)
+                } else {
+                    Default::default()
+                },
             ),
             (
                 "count",
-                request
-                    .count
-                    .then_some(SdkValue::Bool(true))
-                    .unwrap_or_default(),
+                if request.count {
+                    SdkValue::Bool(true)
+                } else {
+                    Default::default()
+                },
             ),
         ]);
     }

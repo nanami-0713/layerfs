@@ -133,14 +133,20 @@ impl OperationRecorder {
         let Some(pool) = &self.pool else {
             return (Timing::disabled(label, operation).0, Diagnostic::Disabled);
         };
-        if pool
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                (used < pool.slots).then_some(used + 1)
-            })
-            .is_err()
-        {
-            return (Timing::disabled(label, operation).0, Diagnostic::Omitted);
+        let mut current = pool.used.load(Ordering::Acquire);
+        loop {
+            if current >= pool.slots {
+                return (Timing::disabled(label, operation).0, Diagnostic::Omitted);
+            }
+            match pool.used.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
         }
         let lease = Lease(Arc::clone(pool));
         let window_lease = self.windows.as_ref().and_then(|source| {

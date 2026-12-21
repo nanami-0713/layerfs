@@ -123,11 +123,21 @@ struct Permit;
 
 impl Permit {
     fn take() -> Option<Self> {
-        let admit = |running: usize| (running < PERMITS).then_some(running + 1);
-        RUNNING
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, admit)
-            .ok()
-            .map(|_| Permit)
+        let mut current = RUNNING.load(Ordering::SeqCst);
+        loop {
+            if current >= PERMITS {
+                return None;
+            }
+            match RUNNING.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(Permit),
+                Err(observed) => current = observed,
+            }
+        }
     }
 }
 
