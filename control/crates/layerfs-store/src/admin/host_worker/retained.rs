@@ -4,6 +4,11 @@
 use layerfs_home::reply::outcome::{refused, Outcome};
 use layerfs_protocol::sdk::{SdkRefusal, SdkValue};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static KEEP_LOCK: Mutex<()> = Mutex::new(());
+static NEXT_PART: AtomicU64 = AtomicU64::new(0);
 
 /// Where the host worker keeps write outcomes its caller may not know:
 /// `machine/<host>/retained/<request id>.json`, one file each, never
@@ -41,6 +46,7 @@ pub fn keep(
     {
         return Err(refused("InvalidInput", "an unusable request id"));
     }
+    let _guard = KEEP_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let dir = retained_dir(home);
     layerfs_home::disk::private_dir(&dir)?;
     let path = dir.join(format!("{request_id}.json"));
@@ -64,11 +70,12 @@ pub fn keep(
             ("detail", refusal.detail.clone()),
         ]),
     };
+    let pid = std::process::id();
     let record = SdkValue::map([
         ("request_id", SdkValue::text(request_id)),
         ("kind", SdkValue::text(kind)),
         ("at", SdkValue::Int(layerfs_home::disk::now_ms())),
-        ("pid", SdkValue::Int(i64::from(std::process::id()))),
+        ("pid", SdkValue::Int(i64::from(pid))),
         ("method", SdkValue::opt_text(request.get_text("method"))),
         ("store", SdkValue::opt_text(request.get_text("store"))),
         ("project", SdkValue::opt_text(request.get_text("project"))),
@@ -76,7 +83,8 @@ pub fn keep(
         ("path", field("path")),
         ("outcome", outcome),
     ]);
-    let part = dir.join(format!(".{request_id}.part"));
+    let seq = NEXT_PART.fetch_add(1, Ordering::Relaxed);
+    let part = dir.join(format!(".{request_id}.{pid}.{seq}.part"));
     let written = layerfs_home::socket::private_file(&part, false)
         .and_then(|mut file| {
             file.set_len(0)?;
@@ -119,10 +127,17 @@ fn make_room(dir: &Path, kept: &[std::path::PathBuf]) -> Result<(), SdkRefusal> 
     }
     undelivered.sort();
     for (_, path) in undelivered.into_iter().take(excess) {
-        std::fs::remove_file(path)
-            .map_err(|error| refused("Failed", format!("{}: {error}", path.display())))?;
+        remove_if_present(path)?;
     }
     Ok(())
+}
+
+fn remove_if_present(path: &Path) -> Result<(), SdkRefusal> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(refused("Failed", format!("{}: {error}", path.display()))),
+    }
 }
 
 fn records(dir: &Path) -> Result<Vec<std::path::PathBuf>, SdkRefusal> {
@@ -161,4 +176,246 @@ pub fn retained(home: &Path, shown: usize) -> Result<(usize, Vec<SdkValue>), Sdk
         })
         .collect();
     Ok((names.len(), records))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Barrier};
+
+    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
+
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        fn new(label: &str) -> Self {
+            let seq = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "layerfs-retained-test-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_request() -> SdkValue {
+        SdkValue::map([
+            ("method", SdkValue::text("file.write")),
+            ("store", SdkValue::text("shop")),
+            ("project", SdkValue::text("app")),
+            (
+                "fields",
+                SdkValue::map([
+                    ("branch", SdkValue::text("main")),
+                    ("path", SdkValue::text("README.md")),
+                ]),
+            ),
+        ])
+    }
+
+    fn committed_outcome() -> Outcome {
+        Ok(SdkValue::map([
+            ("kind", SdkValue::text("Committed")),
+            ("head", SdkValue::text("commit-1")),
+        ]))
+    }
+
+    fn uncertain_outcome() -> Outcome {
+        Err(refused(
+            "Unknown",
+            "engine could not tell whether it committed",
+        ))
+    }
+
+    fn part_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(".part"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn concurrent_keep_at_cap_preserves_cap_and_drops_no_outcomes() {
+        let home = TempHome::new("cap");
+        let request = sample_request();
+        let outcome = committed_outcome();
+        for index in 0..RETAINED_CAP {
+            keep(
+                home.path(),
+                &format!("seed{index:04}"),
+                "undelivered",
+                &request,
+                &outcome,
+            )
+            .unwrap();
+        }
+
+        let threads = 8;
+        let per_thread = 6;
+        let barrier = Arc::new(Barrier::new(threads));
+        let home_path = home.path().to_path_buf();
+        let handles: Vec<_> = (0..threads)
+            .map(|worker| {
+                let barrier = Arc::clone(&barrier);
+                let home_path = home_path.clone();
+                let request = request.clone();
+                let outcome = outcome.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for item in 0..per_thread {
+                        let id = format!("conc{worker:02}{item:02}");
+                        keep(&home_path, &id, "undelivered", &request, &outcome).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let dir = retained_dir(home.path());
+        let kept = records(&dir).unwrap();
+        assert_eq!(kept.len(), RETAINED_CAP);
+        assert!(part_files(&dir).is_empty());
+        for path in &kept {
+            let text = std::fs::read_to_string(path).unwrap();
+            let parsed = layerfs_home::json::parse(&text).unwrap();
+            assert!(parsed.get_text("request_id").is_some());
+        }
+    }
+
+    #[test]
+    fn concurrent_keep_duplicate_request_id_succeeds_cleanly() {
+        let home = TempHome::new("dup");
+        let request = sample_request();
+        let outcome = committed_outcome();
+        let threads = 8;
+        let barrier = Arc::new(Barrier::new(threads));
+        let home_path = home.path().to_path_buf();
+
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                let home_path = home_path.clone();
+                let request = request.clone();
+                let outcome = outcome.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    keep(
+                        &home_path,
+                        "sharedreq123",
+                        "undelivered",
+                        &request,
+                        &outcome,
+                    )
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+
+        let dir = retained_dir(home.path());
+        let kept = records(&dir).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!(part_files(&dir).is_empty());
+        let text = std::fs::read_to_string(&kept[0]).unwrap();
+        let parsed = layerfs_home::json::parse(&text).unwrap();
+        assert_eq!(parsed.get_text("request_id"), Some("sharedreq123"));
+    }
+
+    #[test]
+    fn cap_full_of_uncertain_refuses_capacity_and_preserves_all_records() {
+        let home = TempHome::new("uncertain");
+        let request = sample_request();
+        let outcome = uncertain_outcome();
+        for index in 0..RETAINED_CAP {
+            keep(
+                home.path(),
+                &format!("unc{index:04}"),
+                "uncertain",
+                &request,
+                &outcome,
+            )
+            .unwrap();
+        }
+
+        let threads = 4;
+        let barrier = Arc::new(Barrier::new(threads));
+        let home_path = home.path().to_path_buf();
+        let handles: Vec<_> = (0..threads)
+            .map(|worker| {
+                let barrier = Arc::clone(&barrier);
+                let home_path = home_path.clone();
+                let request = request.clone();
+                let outcome = committed_outcome();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    keep(
+                        &home_path,
+                        &format!("extra{worker}"),
+                        "undelivered",
+                        &request,
+                        &outcome,
+                    )
+                })
+            })
+            .collect();
+        for handle in handles {
+            let error = handle.join().unwrap().unwrap_err();
+            assert_eq!(error.code, "Capacity");
+        }
+
+        let dir = retained_dir(home.path());
+        let kept = records(&dir).unwrap();
+        assert_eq!(kept.len(), RETAINED_CAP);
+        for index in 0..RETAINED_CAP {
+            assert!(dir.join(format!("unc{index:04}.json")).exists());
+        }
+    }
+
+    #[test]
+    fn remove_if_present_ignores_not_found() {
+        let home = TempHome::new("notfound");
+        let missing = home.path().join("already-removed.json");
+        remove_if_present(&missing).unwrap();
+    }
+
+    #[test]
+    fn unique_part_filename_avoids_orphaned_part_conflict() {
+        let home = TempHome::new("orphan");
+        let dir = retained_dir(home.path());
+        layerfs_home::disk::private_dir(&dir).unwrap();
+        let orphan = dir.join(".orphanreq.part");
+        std::fs::write(&orphan, b"stale").unwrap();
+        let extra_link = dir.join(".orphanreq.part.link");
+        std::fs::hard_link(&orphan, &extra_link).unwrap();
+
+        keep(
+            home.path(),
+            "orphanreq",
+            "undelivered",
+            &sample_request(),
+            &committed_outcome(),
+        )
+        .unwrap();
+        assert!(dir.join("orphanreq.json").exists());
+    }
 }
