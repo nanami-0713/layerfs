@@ -11,6 +11,7 @@ mod kept_ids_pooled_chains;
 #[path = "../support/memory_metadata.rs"]
 mod metadata;
 mod overlapped_waves;
+mod packer_indexes;
 mod paged_reads;
 mod resolved_reads;
 mod ring_prefix_admission;

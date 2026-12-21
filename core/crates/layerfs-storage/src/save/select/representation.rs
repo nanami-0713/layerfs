@@ -179,7 +179,7 @@ impl State<'_> {
                 actual: body as u64,
             });
         }
-        let group = &self.packer.groups[lane.index()];
+        let group = self.packer.group(lane);
         let occupied = !group.records.is_empty();
         if occupied
             && (lane == PackLane::Singleton
@@ -201,17 +201,17 @@ impl State<'_> {
         references.extend(record.base);
         references.sort_unstable();
         references.dedup();
-        let group = &mut self.packer.groups[lane.index()];
-        group.payload += record.record.len();
-        group.canonical += object.canonical_len();
-        group.records.push(record.record);
-        group.members.push(Member {
-            id: object.id(),
-            role: object.role(),
-            length: object.canonical_len(),
-            references,
-            base: record.base,
-        });
+        self.packer.push(
+            lane,
+            record.record,
+            Member {
+                id: object.id(),
+                role: object.role(),
+                length: object.canonical_len(),
+                references,
+                base: record.base,
+            },
+        );
         if lane == PackLane::Singleton {
             self.packer.seal(
                 lane,
