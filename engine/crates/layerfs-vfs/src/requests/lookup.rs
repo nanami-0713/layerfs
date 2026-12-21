@@ -35,7 +35,7 @@ pub struct KernelRead {
 pub struct ReadFailure {
     pub reason: ServiceError,
     pub provider: Option<ServiceError>,
-    custody: Custody,
+    custody: Box<Custody>,
 }
 impl fmt::Debug for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,25 +68,25 @@ impl ReadFailure {
         Self {
             reason,
             provider,
-            custody,
+            custody: Box::new(custody),
         }
     }
-    pub const fn mount(&self) -> KernelMount {
+    pub fn mount(&self) -> KernelMount {
         self.custody.mount
     }
-    pub const fn request(&self) -> u64 {
+    pub fn request(&self) -> u64 {
         self.custody.request
     }
-    pub const fn protected(&self) -> u64 {
+    pub fn protected(&self) -> u64 {
         self.custody.protected
     }
-    pub const fn handle(&self) -> Option<u64> {
+    pub fn handle(&self) -> Option<u64> {
         self.custody.handle
     }
     pub fn operation(&self) -> &KernelReadOperation {
         &self.custody.operation
     }
-    pub const fn data_input(&self) -> Option<super::ReadDataInput> {
+    pub fn data_input(&self) -> Option<super::ReadDataInput> {
         self.custody.data_input
     }
     pub fn observation(&self) -> Option<&KernelReadOutcome> {

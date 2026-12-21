@@ -257,13 +257,21 @@ impl RequestServices for Request {
         self.inner.forget(mount, serial, count, lookup_owner)
     }
     fn reserve_serial(&self) -> Result<Option<u64>, ServiceError> {
-        let refuse = self
-            .watch
-            .refuse_serials
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
+        let mut current = self.watch.refuse_serials.load(Ordering::Acquire);
+        let refuse = loop {
+            let Some(next) = current.checked_sub(1) else {
+                break false;
+            };
+            match self.watch.refuse_serials.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break true,
+                Err(observed) => current = observed,
+            }
+        };
         if refuse {
             self.watch.refused.fetch_add(1, Ordering::AcqRel);
             return Ok(None);

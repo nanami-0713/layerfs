@@ -17,12 +17,22 @@ impl Overlay {
     /// format ceiling is unchanged; no file/edit/population cap is imposed.
     pub(crate) fn mint_owners(&self, count: u64) -> OverlayResult<u64> {
         use std::sync::atomic::Ordering;
-        NEXT_OWNER
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                next.checked_add(count)
-                    .filter(|after| *after <= i64::MAX as u64)
-            })
-            .map_err(|_| OverlayError::Invalid("owner identity exhausted"))
+        let mut current = NEXT_OWNER.load(Ordering::Relaxed);
+        loop {
+            let next = current
+                .checked_add(count)
+                .filter(|after| *after <= i64::MAX as u64)
+                .ok_or(OverlayError::Invalid("owner identity exhausted"))?;
+            match NEXT_OWNER.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(prev) => return Ok(prev),
+                Err(observed) => current = observed,
+            }
+        }
     }
     pub(crate) fn file_ref(
         &self,

@@ -248,7 +248,7 @@ impl Session {
         let client = self.connector.connect_ordinary()?;
         state.work.connects += 1;
         state.work.connect_ns += started.elapsed().as_nanos() as u64;
-        state.client = Driver::Ordinary(client);
+        state.client = Driver::Ordinary(Box::new(client));
         self.backend_pid.store(0, Ordering::SeqCst);
         match self.settle(state) {
             Ok(()) => {

@@ -82,13 +82,20 @@ impl Session {
         if self.closed.load(Ordering::SeqCst) {
             return Err(BackendError::Closed);
         }
-        let claimed =
-            self.publication_open
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
-                    (open < PUBLICATION_PEERS).then_some(open + 1)
-                });
-        if claimed.is_err() {
-            return Ok(None);
+        let mut current = self.publication_open.load(Ordering::SeqCst);
+        loop {
+            if current >= PUBLICATION_PEERS {
+                return Ok(None);
+            }
+            match self.publication_open.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
         }
         // From here the place is held: it is freed however this ends.
         let place = PeerPlace(Arc::clone(&self.publication_open));

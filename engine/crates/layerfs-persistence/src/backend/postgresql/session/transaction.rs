@@ -661,9 +661,11 @@ impl Session {
         // A Stage transaction is the compaction swap's, which takes the lane
         // row and its barrier itself (#776 P5): its rollback releases a
         // barrier a failed statement left held, and matches nothing otherwise.
-        let leftover = (!nested && matches!(mode, Mode::Write | Mode::Publish | Mode::Stage))
-            .then(|| super::profile::barrier_leftover(&self.settings.schema))
-            .unwrap_or_default();
+        let leftover = if !nested && matches!(mode, Mode::Write | Mode::Publish | Mode::Stage) {
+            super::profile::barrier_leftover(&self.settings.schema)
+        } else {
+            Default::default()
+        };
         let begin = match mode {
             Mode::Read => self.settings.read_begin(),
             Mode::Snapshot => self.settings.snapshot_begin(),

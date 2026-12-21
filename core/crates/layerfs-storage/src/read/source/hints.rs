@@ -862,14 +862,15 @@ impl Fetch {
         acquired: bool,
     ) -> Option<(GroupRead, usize)> {
         let hints = self.hints.borrow();
-        let whole = Some((
-            GroupRead {
-                pack: info,
-                ranges: Vec::new(),
-            },
-            info.length,
-        ))
-        .filter(|_| info.length <= DEPENDENCY_PACK_CACHE_BYTES);
+        let whole = (info.length <= DEPENDENCY_PACK_CACHE_BYTES).then(|| {
+            (
+                GroupRead {
+                    pack: info,
+                    ranges: Vec::new(),
+                },
+                info.length,
+            )
+        });
         let bound = self.metadata.whole_pack_bytes();
         let Some((_, prefix)) = hints.directories.get(&info.pack_id).filter(|d| d.0 == info) else {
             // An acquisition takes a pack whole only within the provider's bound.

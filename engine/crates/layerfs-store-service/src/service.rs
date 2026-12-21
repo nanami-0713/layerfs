@@ -324,7 +324,7 @@ impl StoreService {
         });
         self.bound_or_released(bound)
             .map_err(|refusal| NamedBindFailure::Bind {
-                refusal: Box::new(refusal),
+                refusal,
                 looked_up: looked_up.get(),
             })
     }
@@ -338,13 +338,20 @@ impl StoreService {
         if let Some(stopped) = owner.maintenance_failure().map_err(|e| e.to_string())? {
             return Err(format!("overlay maintenance stopped: {stopped}"));
         }
-        let admitted = self
-            .bound
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < self.capacity).then_some(n + 1)
-            });
-        if admitted.is_err() {
-            return Err("Capacity: Store call Workspace capacity".to_owned());
+        let mut current = self.bound.load(Ordering::Acquire);
+        loop {
+            if current >= self.capacity {
+                return Err("Capacity: Store call Workspace capacity".to_owned());
+            }
+            match self.bound.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
         }
         Ok(owner)
     }
@@ -352,8 +359,8 @@ impl StoreService {
     /// The bound Workspace, or the refusal with its admission given back.
     fn bound_or_released(
         &self,
-        bound: Result<BindSuccess, BindRefusal>,
-    ) -> Result<Arc<BoundWorkspace>, BindRefusal> {
+        bound: Result<BindSuccess, Box<BindRefusal>>,
+    ) -> Result<Arc<BoundWorkspace>, Box<BindRefusal>> {
         bound
             .map(|success| Arc::new(success.workspace))
             .inspect_err(|_| {

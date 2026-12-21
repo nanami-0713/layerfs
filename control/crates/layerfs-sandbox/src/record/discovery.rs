@@ -537,7 +537,7 @@ pub fn refresh_except_within(
             continue;
         }
         let path = layerfs_home::reply::values::required(value.path(), "path")?.to_owned();
-        if retained.iter().any(|kept| *kept == path) {
+        if retained.contains(&path) {
             continue;
         }
         let token = token_of(&value)?;

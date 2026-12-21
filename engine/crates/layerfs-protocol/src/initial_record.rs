@@ -7,11 +7,9 @@ use crate::provision::{install::ControlError, manifest::StoreManifest};
 // Call/InitialRecord as zero bytes. Actual ARM64 layout is Request112, Call120,
 // StoreManifest208, InitialRecord208: the variant gap is 88, below its 200 gate.
 // External observed_records::actual_inline_initial_record_layout_has_no_large_variant_gap
-// guards the real layout. Expectation becomes unfulfilled if the heuristic is fixed.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "pinned Clippy recursive-Request layout false positive; external layout guard verifies the actual 88-byte gap"
-)]
+// guards the real layout. Use `allow` rather than `expect` so both MSRV 1.85.1
+// and newer Clippy versions (where the heuristic is fixed) stay warning-free.
+#[allow(clippy::large_enum_variant)]
 pub enum InitialRecord {
     /// One original correlated control request.
     Control(Call),

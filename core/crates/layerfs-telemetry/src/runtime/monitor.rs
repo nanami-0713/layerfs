@@ -197,18 +197,24 @@ impl WindowSource for State {
             {
                 continue;
             }
-            let generation =
-                match slot
-                    .generation
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                        n.checked_add(1).filter(|n| *n <= u64::MAX / 64)
-                    }) {
-                    Ok(old) => old + 1,
-                    Err(_) => {
+            let generation = {
+                let mut current = slot.generation.load(Ordering::Acquire);
+                loop {
+                    let Some(next) = current.checked_add(1).filter(|n| *n <= u64::MAX / 64) else {
                         slot.active.store(false, Ordering::Release);
                         return None;
+                    };
+                    match slot.generation.compare_exchange_weak(
+                        current,
+                        next,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break next,
+                        Err(observed) => current = observed,
                     }
-                };
+                }
+            };
             if let Ok(mut summary) = slot.summary.try_lock() {
                 *summary = Window {
                     opened_ns: u64::try_from(self.origin.elapsed().as_nanos()).ok(),

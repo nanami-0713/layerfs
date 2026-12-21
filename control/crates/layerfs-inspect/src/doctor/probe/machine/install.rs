@@ -75,10 +75,8 @@ pub fn host_daemon(build: Build<'_>) -> Option<Verdict> {
         let message =
             format!("the host machine's daemon {shown}, beside this CLI, is not executable");
         (Status::Warning, message)
-    } else if let Some(message) = daemon.mismatch(build) {
-        (Status::Warning, message)
     } else {
-        return None;
+        (Status::Warning, daemon.mismatch(build)?)
     };
     Some(
         Verdict::found(status, DAEMON, message)

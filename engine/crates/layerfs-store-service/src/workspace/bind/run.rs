@@ -22,24 +22,22 @@ use std::sync::Arc;
 impl Store {
     /// Performs one bind attempt. Root checks never enumerate the namespace.
     /// A lost Open outcome returns original intent; it permits no guessed close.
-    #[allow(clippy::result_large_err)]
     pub fn bind(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: BindRequest,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_with(owner, BindIntent::Id(request), MountPlace::default(), false)
     }
     /// [`Self::bind`] of a mount whose caller knows the Sandbox and machine
     /// its daemon serves: the registered holder reports them beside the
     /// Workspace. An unknown place is the plain [`Self::bind`].
-    #[allow(clippy::result_large_err)]
     pub fn bind_placed(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: BindRequest,
         place: MountPlace,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_with(owner, BindIntent::Id(request), place, false)
     }
     /// [`Self::bind`] of the Branch a project and Branch name select (#64),
@@ -48,12 +46,11 @@ impl Store {
     /// [`BindError::NoSuchBranch`] in phase Snapshot, as the Store service's
     /// lookup refuses it: an invalid project name is never read, and an
     /// invalid Branch name or `main` is no Branch once the project is found.
-    #[allow(clippy::result_large_err)]
     pub fn bind_named(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: NamedBindRequest,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_named_with(owner, request, false, &Cell::new(false))
     }
     /// [`Self::bind_named`] for an SDK call's private Workspace, whose
@@ -61,67 +58,61 @@ impl Store {
     /// [`Self::bind_private`] (#818 W2). `looked_up` is set when the bind
     /// read the project and Branch, so a refusal tells the lookup's own
     /// answer from a failure before it (a reader that did not open).
-    #[allow(clippy::result_large_err)]
     pub fn bind_named_private(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: NamedBindRequest,
         looked_up: &Cell<bool>,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_named_with(owner, request, true, looked_up)
     }
-    #[allow(clippy::result_large_err)]
     fn bind_named_with(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: NamedBindRequest,
         pooled: bool,
         looked_up: &Cell<bool>,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         if HistoryName::new(&request.project).is_err() {
             looked_up.set(true);
-            return Err(BindRefusal {
+            return Err(Box::new(BindRefusal {
                 phase: BindPhase::Snapshot,
                 snapshot: None,
                 error: BindError::NoSuchProject(request.project.clone()),
                 request: BindIntent::Named(request),
-            });
+            }));
         }
         let intent = BindIntent::Named(request);
         self.bind_looked(owner, intent, MountPlace::default(), pooled, looked_up)
     }
     /// [`Self::bind_named`] of a mount whose caller knows the Sandbox and
     /// machine its daemon serves.
-    #[allow(clippy::result_large_err)]
     pub fn bind_named_placed(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: NamedBindRequest,
         place: MountPlace,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_with(owner, BindIntent::Named(request), place, false)
     }
     /// [`Self::bind`] for an SDK call's private Workspace: its reader comes
     /// from, and returns to, the Store's idle readers (#352 F-025 fix 4).
-    #[allow(clippy::result_large_err)]
     pub fn bind_private(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: BindRequest,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_with(owner, BindIntent::Id(request), MountPlace::default(), true)
     }
-    #[allow(clippy::result_large_err)]
     fn bind_with(
         self: &Arc<Self>,
         owner: OwnerClient,
         request: BindIntent,
         place: MountPlace,
         pooled: bool,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         self.bind_looked(owner, request, place, pooled, &Cell::new(false))
     }
-    #[allow(clippy::result_large_err)]
     fn bind_looked(
         self: &Arc<Self>,
         owner: OwnerClient,
@@ -129,14 +120,13 @@ impl Store {
         place: MountPlace,
         pooled: bool,
         looked_up: &Cell<bool>,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         // One call: a quarantined PostgreSQL session reopens at most once.
         layerfs_persistence::one_call(|| {
             looked_up.set(false);
             self.bind_once(owner, request, place, pooled, looked_up)
         })
     }
-    #[allow(clippy::result_large_err)]
     fn bind_once(
         self: &Arc<Self>,
         owner: OwnerClient,
@@ -144,17 +134,19 @@ impl Store {
         place: MountPlace,
         pooled: bool,
         looked_up: &Cell<bool>,
-    ) -> Result<BindSuccess, BindRefusal> {
+    ) -> Result<BindSuccess, Box<BindRefusal>> {
         let mut phase = BindPhase::Snapshot;
         let mut snapshot = None;
         let mut gc_op: Option<[u8; 16]> = None;
         let workspace = request.workspace();
         crate::telemetry::timed("bind.reader", |_| self.readers.mount(workspace, pooled)).map_err(
-            |error| BindRefusal {
-                phase,
-                request: request.clone(),
-                snapshot: None,
-                error: BindError::Read(error),
+            |error| {
+                Box::new(BindRefusal {
+                    phase,
+                    request: request.clone(),
+                    snapshot: None,
+                    error: BindError::Read(error),
+                })
             },
         )?;
         let result = (|| {
@@ -303,12 +295,12 @@ impl Store {
                     cause,
                 },
             };
-            BindRefusal {
+            Box::new(BindRefusal {
                 phase,
                 request,
                 snapshot,
                 error,
-            }
+            })
         })
     }
 }

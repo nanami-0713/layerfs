@@ -146,11 +146,19 @@ impl Faults {
     }
 
     pub(super) fn spawn_error(&self) -> Option<std::io::Error> {
-        let taken = |left: usize| left.checked_sub(1);
-        (self.spawns)
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, taken)
-            .ok()
-            .map(|_| std::io::Error::from_raw_os_error(libc::EAGAIN))
+        let mut current = self.spawns.load(Ordering::SeqCst);
+        loop {
+            let next = current.checked_sub(1)?;
+            match self.spawns.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(std::io::Error::from_raw_os_error(libc::EAGAIN)),
+                Err(observed) => current = observed,
+            }
+        }
     }
 
     pub(super) fn serving(self: &Arc<Self>) -> Serving {
