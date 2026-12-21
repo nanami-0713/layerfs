@@ -11,6 +11,7 @@ use crate::{
     port::PublishedPack,
 };
 use layerfs_content::{ObjectId, ObjectRole};
+use std::collections::HashMap;
 
 pub(crate) struct Member {
     pub(crate) id: ObjectId,
@@ -42,10 +43,24 @@ pub(crate) struct Sealed {
     pub(crate) pack: PublishedPack,
     pub(super) members: Vec<(ObjectLocation, Member)>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingStage {
+    Unsealed,
+    Queued,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingEntry {
+    lane: PackLane,
+    stage: PendingStage,
+    length: usize,
+}
 pub(crate) struct Packer {
-    pub(crate) groups: [Group; 4],
+    groups: [Group; 4],
     queued: [Queue; 4],
-    pub(crate) ready: Vec<Sealed>,
+    ready: Vec<Sealed>,
+    pending_index: HashMap<ObjectId, PendingEntry>,
+    ready_locations: HashMap<ObjectId, ObjectLocation>,
+    ready_packs: HashMap<i64, usize>,
     pub(crate) group_ns: u64,
 }
 impl Packer {
@@ -54,43 +69,56 @@ impl Packer {
             groups: std::array::from_fn(|_| Group::default()),
             queued: std::array::from_fn(|_| Queue::default()),
             ready: Vec::new(),
+            pending_index: HashMap::new(),
+            ready_locations: HashMap::new(),
+            ready_packs: HashMap::new(),
             group_ns: 0,
         }
+    }
+    pub(crate) fn group(&self, lane: PackLane) -> &Group {
+        &self.groups[lane.index()]
+    }
+    pub(crate) fn ready(&self) -> &[Sealed] {
+        &self.ready
+    }
+    pub(crate) fn ready_pack(&self, pack_id: i64) -> Option<&Sealed> {
+        self.ready_packs
+            .get(&pack_id)
+            .and_then(|&index| self.ready.get(index))
+    }
+    pub(crate) fn push(&mut self, lane: PackLane, record: Vec<u8>, member: Member) {
+        let group = &mut self.groups[lane.index()];
+        group.payload += record.len();
+        group.canonical += member.length;
+        group.records.push(record);
+        self.pending_index.insert(
+            member.id,
+            PendingEntry {
+                lane,
+                stage: PendingStage::Unsealed,
+                length: member.length,
+            },
+        );
+        group.members.push(member);
+    }
+    pub(crate) fn clear_ready(&mut self) {
+        self.ready.clear();
+        self.ready_locations.clear();
+        self.ready_packs.clear();
     }
     pub(crate) fn unfinished(&self) -> bool {
         self.groups.iter().any(|group| !group.records.is_empty())
             || self.queued.iter().any(|queue| queue.lane.is_some())
     }
     pub(crate) fn pending(&self, id: ObjectId) -> bool {
-        self.groups
-            .iter()
-            .any(|g| g.members.iter().any(|m| m.id == id))
-            || self
-                .queued
-                .iter()
-                .flat_map(|queue| &queue.groups)
-                .any(|g| g.members.iter().any(|m| m.id == id))
+        self.pending_index.contains_key(&id)
     }
     /// Canonical length of a member not sealed yet, read without sealing.
     pub(crate) fn pending_length(&self, id: ObjectId) -> Option<usize> {
-        self.groups
-            .iter()
-            .flat_map(|g| &g.members)
-            .chain(
-                self.queued
-                    .iter()
-                    .flat_map(|queue| &queue.groups)
-                    .flat_map(|g| &g.members),
-            )
-            .find(|m| m.id == id)
-            .map(|m| m.length)
+        self.pending_index.get(&id).map(|entry| entry.length)
     }
     pub(crate) fn location(&self, id: ObjectId) -> Option<ObjectLocation> {
-        self.ready
-            .iter()
-            .flat_map(|p| &p.members)
-            .find(|(l, _)| l.object_id == id)
-            .map(|(l, _)| *l)
+        self.ready_locations.get(&id).copied()
     }
     pub(crate) fn seal(
         &mut self,
@@ -103,6 +131,9 @@ impl Packer {
             return Ok(());
         }
         let pending = std::mem::take(&mut self.groups[lane.index()]);
+        for member in &pending.members {
+            self.pending_index.remove(&member.id);
+        }
         let started = std::time::Instant::now();
         let group = build_group(lane, &pending.records, Some(codec));
         self.group_ns += started.elapsed().as_nanos() as u64;
@@ -138,6 +169,16 @@ impl Packer {
         {
             self.flush(next, end)?;
         }
+        for member in &pending.members {
+            self.pending_index.insert(
+                member.id,
+                PendingEntry {
+                    lane,
+                    stage: PendingStage::Queued,
+                    length: member.length,
+                },
+            );
+        }
         let queue = &mut self.queued[lane.index()];
         queue.lane = Some(lane);
         queue.bytes += bytes;
@@ -158,18 +199,28 @@ impl Packer {
         next: &mut i64,
         end: i64,
     ) -> StorageResult<usize> {
+        let mut unsealed = [false; 4];
+        let mut queued = [false; 4];
+        for id in ids {
+            if let Some(entry) = self.pending_index.get(id) {
+                match entry.stage {
+                    PendingStage::Unsealed => unsealed[entry.lane.index()] = true,
+                    PendingStage::Queued => queued[entry.lane.index()] = true,
+                }
+            }
+        }
         let mut forced = 0;
         for lane in PackLane::ALL {
-            if self.groups[lane.index()]
-                .members
-                .iter()
-                .any(|m| ids.contains(&m.id))
-            {
+            if unsealed[lane.index()] {
                 self.seal(lane, codec, next, end)?;
                 forced += 1;
             }
         }
-        self.flush_if_contains(ids, next, end)?;
+        for lane in PackLane::ALL {
+            if unsealed[lane.index()] || queued[lane.index()] {
+                self.flush_lane(lane, next, end)?;
+            }
+        }
         Ok(forced)
     }
     pub(crate) fn flush_if_contains(
@@ -178,12 +229,16 @@ impl Packer {
         next: &mut i64,
         end: i64,
     ) -> StorageResult<()> {
+        let mut lanes = [false; 4];
+        for id in ids {
+            if let Some(entry) = self.pending_index.get(id) {
+                if entry.stage == PendingStage::Queued {
+                    lanes[entry.lane.index()] = true;
+                }
+            }
+        }
         for lane in PackLane::ALL {
-            if self.queued[lane.index()]
-                .groups
-                .iter()
-                .any(|g| g.members.iter().any(|m| ids.contains(&m.id)))
-            {
+            if lanes[lane.index()] {
                 self.flush_lane(lane, next, end)?;
             }
         }
@@ -219,6 +274,11 @@ impl Packer {
         let queue = std::mem::take(&mut self.queued[lane.index()]);
         if queue.lane.is_none() {
             return Ok(());
+        }
+        for framed in &queue.groups {
+            for member in &framed.members {
+                self.pending_index.remove(&member.id);
+            }
         }
         let mut groups = Vec::new();
         let mut members = Vec::new();
@@ -264,23 +324,24 @@ impl Packer {
             PackDomain::for_lane(lane),
             std::sync::Arc::new(body),
         );
+        let pack_index = self.ready.len();
         let mut members = Vec::new();
         for (group_number, group) in member_groups.into_iter().enumerate() {
             for (record_number, member) in group.into_iter().enumerate() {
-                members.push((
-                    ObjectLocation {
-                        object_id: member.id,
-                        role: member.role,
-                        canonical_length: member.length,
-                        pack_id,
-                        group_number,
-                        record_number,
-                        base: member.base,
-                    },
-                    member,
-                ));
+                let location = ObjectLocation {
+                    object_id: member.id,
+                    role: member.role,
+                    canonical_length: member.length,
+                    pack_id,
+                    group_number,
+                    record_number,
+                    base: member.base,
+                };
+                self.ready_locations.insert(location.object_id, location);
+                members.push((location, member));
             }
         }
+        self.ready_packs.insert(pack_id, pack_index);
         self.ready.push(Sealed { pack, members });
         Ok(())
     }
