@@ -72,6 +72,8 @@ impl Allocation {
         let mut work = self.work.get();
         work.observations = work.observations.saturating_add(1);
         self.work.set(work);
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::backing::fault::check_allocation_state()?;
         let meta = self.file.metadata()?;
         let path = std::fs::symlink_metadata(&self.path)?;
         if !path.is_file() || path.dev() != meta.dev() || path.ino() != meta.ino() {
@@ -124,6 +126,10 @@ impl Allocation {
         let mut work = self.work.get();
         work.capacity_checks = work.capacity_checks.saturating_add(1);
         self.work.set(work);
+        #[cfg(any(test, feature = "fault-injection"))]
+        if let Some(result) = crate::backing::fault::check_device_full() {
+            return result;
+        }
         let filesystem = nix::sys::statvfs::fstatvfs(&self.file)
             .map_err(|error| std::io::Error::from_raw_os_error(error as i32))?;
         // Do not translate quota/size-limit/read/corruption failures. The

@@ -204,3 +204,251 @@ impl Overlay {
         Ok((1, 0, false))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Binding, Changes, ClaimedRange, DirectoryEntryChange, Inode, InodeKind, MaintenanceCursor,
+        PayloadWrite, ProfileConfig, WriteClaims, CELL_BYTES,
+    };
+    use std::{
+        path::PathBuf,
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        },
+    };
+
+    struct TempDb(PathBuf);
+    impl TempDb {
+        fn new(tag: &str) -> (Self, Overlay) {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!(
+                "layerfs-unit-failed-{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let db =
+                Overlay::create(&dir.join("overlay.sqlite"), ProfileConfig::default()).unwrap();
+            db.open_workspace([21; 32]).unwrap();
+            (Self(dir), db)
+        }
+    }
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn file_inode(serial: u64, nlink: u64, size: u64, cutoff: u64) -> Inode {
+        Inode {
+            serial,
+            kind: InodeKind::File,
+            mode: 0o644,
+            mtime_seconds: 1,
+            mtime_nanoseconds: 2,
+            nlink,
+            size,
+            inherited_cutoff: cutoff,
+            born: 0,
+            entries: 0,
+            subdirs: 0,
+        }
+    }
+
+    fn drain(db: &Overlay) {
+        let mut cursor = MaintenanceCursor::default();
+        while let Some(step) = db.maintain(cursor).unwrap() {
+            cursor = step.cursor;
+        }
+    }
+
+    #[test]
+    fn fold_namespace_transfers_entries_inodes_cells_and_pieces_and_honors_active_overrides() {
+        let (_dir, db) = TempDb::new("fold-full");
+        let src = db.acquire_base_source(1).unwrap();
+        let data_block = vec![0xAB; CELL_BYTES * 2];
+
+        // Generation 1: three files + directory entries (one inherited tombstone, one new, one overridden).
+        let p1 = db
+            .apply(
+                src,
+                &Changes {
+                    inodes: vec![
+                        file_inode(10, 1, (CELL_BYTES * 2) as u64, 0),
+                        file_inode(11, 1, 16, 16),
+                        file_inode(12, 1, 8, 8),
+                    ],
+                    directory_entries: vec![
+                        DirectoryEntryChange {
+                            parent: 1,
+                            name: b"keep".to_vec(),
+                            binding: Binding::Bound {
+                                serial: 10,
+                                inherited: false,
+                            },
+                        },
+                        DirectoryEntryChange {
+                            parent: 1,
+                            name: b"drop_non_inherited".to_vec(),
+                            binding: Binding::Bound {
+                                serial: 11,
+                                inherited: false,
+                            },
+                        },
+                    ],
+                    write: Some(PayloadWrite {
+                        serial: 10,
+                        offset: 0,
+                        data: Arc::from(data_block.as_slice()),
+                    }),
+                    claims: Some(Box::new(WriteClaims {
+                        source: [99; 32],
+                        after: None,
+                        ranges: vec![ClaimedRange {
+                            offset: 0,
+                            length: CELL_BYTES as u64,
+                            source_offset: 0,
+                        }],
+                    })),
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        db.reply_attempted(p1).unwrap();
+        let p1b = db
+            .apply(
+                src,
+                &Changes {
+                    directory_entries: vec![DirectoryEntryChange {
+                        parent: 1,
+                        name: b"keep_inherited_tombstone".to_vec(),
+                        binding: Binding::Bound {
+                            serial: 12,
+                            inherited: true,
+                        },
+                    }],
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        db.reply_attempted(p1b).unwrap();
+        db.release_base_source(src).unwrap();
+
+        let capture = db.capture().unwrap();
+
+        // Generation 2 (active): unlink file 11 and tombstone both entries; override part of file 10.
+        let src2 = db.acquire_base_source(2).unwrap();
+        let p2 = db
+            .apply(
+                src2,
+                &Changes {
+                    inodes: vec![
+                        file_inode(10, 1, (CELL_BYTES * 2) as u64, 0),
+                        file_inode(11, 0, 16, 16),
+                        file_inode(12, 0, 8, 8),
+                    ],
+                    directory_entries: vec![
+                        DirectoryEntryChange {
+                            parent: 1,
+                            name: b"drop_non_inherited".to_vec(),
+                            binding: Binding::Removed { inherited: false },
+                        },
+                        DirectoryEntryChange {
+                            parent: 1,
+                            name: b"keep_inherited_tombstone".to_vec(),
+                            binding: Binding::Removed { inherited: true },
+                        },
+                    ],
+                    write: Some(PayloadWrite {
+                        serial: 10,
+                        offset: CELL_BYTES as u64,
+                        data: Arc::from(&[0xCD; 64][..]),
+                    }),
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        db.reply_attempted(p2).unwrap();
+        db.release_base_source(src2).unwrap();
+
+        // Fail capture and fold generation 1 into active generation 2.
+        db.resolve_failed_capture(capture).unwrap();
+        drain(&db);
+        assert!(db.maintenance_idle().unwrap());
+        assert_eq!(db.state().unwrap().consolidating, None);
+
+        // Verify directory entries after fold:
+        // "keep" transferred to active; "drop_non_inherited" removed completely;
+        // "keep_inherited_tombstone" retained as tombstone (serial: None).
+        assert_eq!(
+            db.directory_entry(1, b"keep").unwrap().map(|e| e.serial),
+            Some(Some(10))
+        );
+        assert_eq!(db.directory_entry(1, b"drop_non_inherited").unwrap(), None);
+        assert_eq!(
+            db.directory_entry(1, b"keep_inherited_tombstone")
+                .unwrap()
+                .map(|e| e.serial),
+            Some(None)
+        );
+
+        // Verify file 10 retains both the folded piece/cell and the active override.
+        let src3 = db.acquire_base_source(3).unwrap();
+        let read = db
+            .source_read(src3, 10, CELL_BYTES as u64, 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.data, vec![0xCD; 64]);
+        db.release_base_source(src3).unwrap();
+    }
+
+    #[test]
+    fn fold_namespace_rejects_stale_generation_and_holds_when_closed() {
+        let (_dir, db) = TempDb::new("fold-edge");
+        let stale_item = Item {
+            kind: FOLD,
+            resource: 0,
+            target: 999,
+            phase: 0,
+            cursor: 0,
+            aux: -1,
+            name: Vec::new(),
+        };
+        let err = db
+            .atomic_cleanup(|| db.fold_namespace(&stale_item))
+            .unwrap_err();
+        assert!(matches!(err, OverlayError::Stale));
+
+        // Closed workspace holds the fold item without advancing it.
+        let src = db.acquire_base_source(1).unwrap();
+        let p = db
+            .apply(
+                src,
+                &Changes {
+                    inodes: vec![file_inode(20, 1, 4, 0)],
+                    ..Changes::default()
+                },
+            )
+            .unwrap();
+        db.reply_attempted(p).unwrap();
+        db.release_base_source(src).unwrap();
+        let capture = db.capture().unwrap();
+        db.resolve_failed_capture(capture).unwrap();
+        db.close().unwrap();
+
+        let item = Item {
+            kind: FOLD,
+            resource: 0,
+            target: capture.generation.0,
+            phase: 0,
+            cursor: 0,
+            aux: -1,
+            name: Vec::new(),
+        };
+        let (rows, bytes, done) = db.atomic_cleanup(|| db.fold_namespace(&item)).unwrap();
+        assert_eq!((rows, bytes, done), (0, 0, false));
+    }
+}

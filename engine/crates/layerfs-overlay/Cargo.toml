@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+fault-injection = []
+
 [dependencies]
 blake3 = { version = "=1.8.5", default-features = false }
 nix = { version = "=0.31.3", default-features = false, features = ["fs"] }

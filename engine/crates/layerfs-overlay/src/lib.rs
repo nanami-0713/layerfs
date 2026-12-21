@@ -30,6 +30,8 @@ pub(crate) use backing::statements as sql;
 pub(crate) use contract::types;
 
 pub use backing::accounting::{Resources, StoredCounts};
+#[cfg(feature = "fault-injection")]
+pub use backing::fault;
 pub use backing::physical::{AllocationState, AllocationWork, ClosedFile};
 pub use backing::startup::{Creation, CreationWork};
 pub use close::CleanupState;

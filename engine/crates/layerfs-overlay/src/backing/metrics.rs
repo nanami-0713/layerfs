@@ -116,6 +116,8 @@ pub(crate) fn query<T>(
                 admitted?;
             }
         }
+        #[cfg(any(test, feature = "fault-injection"))]
+        crate::backing::fault::check_statement(kind, sql)?;
         let before_changes = connection.total_changes();
         let result: rusqlite::Result<Vec<T>> = (|| {
             let mut rows = statement.query(params)?;
