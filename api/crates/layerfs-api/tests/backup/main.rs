@@ -1,3 +1,4 @@
+mod committed_stop;
 mod family;
 #[path = "../support/invariants.rs"]
 mod invariants;

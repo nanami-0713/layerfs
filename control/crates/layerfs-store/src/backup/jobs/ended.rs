@@ -188,6 +188,46 @@ pub(crate) fn restore_committed_stopped(
     })
 }
 
+/// Settles a `backup.create` `op` interrupted while acquiring the Store lock
+/// after the upload already committed: writes `last_op { outcome: "stopped" }`,
+/// the committed `link` (with no `attempt` or `sending`), and
+/// `Kind::BackupStaged` in `leftovers` when `staged_left` is true, or retires
+/// `op` in-process if the Store lock stays held, answering that failure
+/// ([`intent::unended`]) for the caller to carry beside its refusal (S4).
+pub(crate) fn create_committed_stopped(
+    home: &Path,
+    store: &str,
+    op: &Op,
+    (bucket, link): (&str, &StoreLink),
+    machine: &str,
+    staged_left: bool,
+    refusal: &SdkRefusal,
+) -> Result<()> {
+    intent::end_refusal(
+        home,
+        store,
+        op,
+        refusal,
+        false,
+        None,
+        |mut found, settled| {
+            found = found.with_link(bucket, link);
+            if staged_left {
+                found = settle::add_leftover(
+                    found,
+                    settle::Leftover {
+                        kind: settle::Kind::BackupStaged,
+                        on: machine.to_owned(),
+                        by: settled.id().to_owned(),
+                        at: now_ms(),
+                    },
+                );
+            }
+            found
+        },
+    )
+}
+
 fn attempt_for(settled: &Op, refusal: &SdkRefusal) -> String {
     if refusal.code == "Stopped" {
         attempt_message_known(settled, true)

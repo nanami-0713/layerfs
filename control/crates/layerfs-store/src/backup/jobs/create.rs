@@ -351,11 +351,11 @@ pub fn create_with(
     {
         if refusal.code == "Stopped" {
             let stop_refusal = stopped(Some(op.phase()), true, Some(&machine));
-            let ended = super::ended::create_failed(
+            let ended = super::ended::create_committed_stopped(
                 &home,
                 store,
                 &op,
-                (bucket, &file),
+                (bucket, &saved),
                 &machine,
                 staged_left,
                 &stop_refusal,
