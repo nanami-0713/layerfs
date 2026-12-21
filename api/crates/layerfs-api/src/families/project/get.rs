@@ -36,7 +36,8 @@ pub(crate) const CALL: Call = call(
     run,
 )
 .reads()
-.form(&FORM);
+.form(&FORM)
+.agent();
 
 /// Runs `project.get`.
 fn run(context: &mut Context<'_>, args: &SdkValue) -> Outcome {

@@ -12,13 +12,15 @@ The package is private and unpublished (`api/mcp`, version 2.0.0), Node 22 or
 later, over the [Node binding](bindings.md#layerfs-node) and
 [`@modelcontextprotocol/sdk`](https://www.npmjs.com/package/@modelcontextprotocol/sdk)
 1.32.2 (MIT). The [call table](../calls/README.md) is the contract; the
-server's one check of its own is the [export allowlist](#export-allowlist).
+server's own checks are the [export allowlist](#export-allowlist) and refusing
+host mounts on `--profile work`.
 
 ```text
  MCP client --stdio JSON-RPC--> server.js (profile, home, scope fixed)
                                    | tools/list: tools(table, profile)
                                    | tools/call: schema check (tools.js)
                                    |   project_export: export roots
+                                   |   workspace_mount (work): no host mounts
                                    v
                           layerfs (Node package), one call, once
                                    |
@@ -94,8 +96,10 @@ The check is made once, before the call; it does not defend against a local
 process rewriting directories under a root while an export runs. The list
 covers `project_export` only: the other host-naming tools are `admin`
 (`project_init` reads a host folder; `machine_update` names a daemon file and
-a Docker socket), and `workspace_exec` (in `work`) runs commands in a
-Workspace, confined by its Sandbox backend, not by this list.
+a Docker socket), `workspace_mount` (in `work`) refuses host-mount options
+(`host`, `path`, `allow_other`) with `InvalidInput` before calling the library
+when `--profile work` is active, and `workspace_exec` (in `work`) runs commands
+in a Workspace, confined by its Sandbox backend, not by this list.
 
 ## Profiles
 
@@ -103,20 +107,24 @@ Each call belongs to exactly one bucket: `work` (listed by both profiles) or
 `admin` (listed only by `admin`). Every 2.0 entry names its own bucket in its
 table entry (`form.profile`: `agent` is `work`, `full` is `admin`), and
 [`profiles.js`](../../../../api/mcp/src/profiles.js) reads only that; it names
-calls only to give some a longer line in the table below. 17 calls are in
-`work` and 66 in `admin` only.
+calls only to give some a longer line in the table below. 29 calls are in
+`work` and 63 in `admin` only.
 
 | Bucket | Calls |
 | --- | --- |
-| `work` | `branch.fork`; `commit.list`, `commit.diff`; `file.read`, `file.list`, `file.glob`, `file.grep`, `file.write`, `file.edit`, `file.rm`, `file.mv`; `sandbox.create`; `workspace.list`, `workspace.exec`, `workspace.cancel`, `workspace.commit`, `workspace.status` |
+| `work` | `project.list`, `project.get`; `branch.list`, `branch.get`, `branch.fork`; `commit.list`, `commit.get`, `commit.diff`; `file.read`, `file.stat`, `file.list`, `file.glob`, `file.grep`, `file.write`, `file.edit`, `file.rm`, `file.mv`; `sandbox.create`, `sandbox.list`, `sandbox.get`, `sandbox.remove`; `workspace.list`, `workspace.mount` (Sandbox mounts only on `work`), `workspace.exec`, `workspace.cancel`, `workspace.commit`, `workspace.unmount`, `workspace.status`, `workspace.changes` |
 | `admin` | every other call, including the seven doctors and the bucket write test |
 
-`work` lets an agent fork a Branch, read and change its files (each write is
-one explicit Commit), read and compare its Commits, start a Sandbox and run,
-cancel and commit in a mounted Workspace. `admin` adds the project, home,
-machine, Store and backup calls, the rest of the Branch, file and Sandbox
-calls, and the doctors: the calls that start workers, move whole Stores, hold
-credentials, retire or compact records, or change the shape of the home. A new call with
+`work` lets an agent discover projects, Branches, Commits and file metadata,
+fork a Branch, read and change its files (each write is one explicit Commit),
+read and compare its Commits, create, inspect and remove a Sandbox, and mount
+(in a Sandbox only; `host`, `path` and `allow_other` are refused `InvalidInput`
+on `--profile work`), run, cancel, inspect changes, commit and unmount a
+Workspace. `admin` adds the home, machine, Store and backup calls, the
+remaining project, Branch, file and Sandbox calls, host mounts on
+`workspace.mount`, and the doctors: the calls that start workers, move whole
+Stores, hold credentials, retire or compact records, or change the shape of the
+home. A new call with
 no bucket fails `tools()`, generation and the test rather than appearing
 silently. Regenerate the table below with
 `node api/scripts/mcp-profiles.mjs` (`--check` compares; both need the
@@ -124,7 +132,7 @@ built addon).
 
 <!-- BEGIN GENERATED: api/scripts/mcp-profiles.mjs -->
 
-92 calls: 17 in `work` (the table's `agent` profile), 75 in `admin` only (`full`); `--profile admin` lists 92.
+92 calls: 29 in `work` (the table's `agent` profile), 63 in `admin` only (`full`); `--profile admin` lists 92.
 
 | Call | Bucket | Profiles that list it | Why |
 | --- | --- | --- | --- |
@@ -135,25 +143,25 @@ built addon).
 | `home.doctor` | admin | admin | set the home up, read its state and call log, and check it; the `full` profile (administration) |
 | `home.move` | admin | admin | move this home into another folder on the same filesystem; client folders stay; the `full` profile (administration) |
 | `project.init` | admin | admin | import a host folder into a Store; the `full` profile (administration) |
-| `project.list` | admin | admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `full` profile (administration) |
-| `project.get` | admin | admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `full` profile (administration) |
+| `project.list` | work | work, admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `agent` profile |
+| `project.get` | work | work, admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `agent` profile |
 | `project.stats` | admin | admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `full` profile (administration) |
 | `project.doctor` | admin | admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `full` profile (administration) |
 | `project.verify` | admin | admin | import, list, read, count, export, delete or check a project, or hide a path in it; the `full` profile (administration) |
 | `project.export` | admin | admin | export a Branch snapshot to a local folder under a launch-time --export-root; a folder scope refuses it; the `full` profile (administration) |
 | `project.delete` | admin | admin | retire a project in its Store and remove its home entry; a folder scope refuses it; the `full` profile (administration) |
 | `project.hide_path` | admin | admin | hide one absolute path from the project's whole history; a folder scope refuses it; the `full` profile (administration) |
-| `branch.list` | admin | admin | list, read, fork, merge, publish and remove Branches; the `full` profile (administration) |
-| `branch.get` | admin | admin | list, read, fork, merge, publish and remove Branches; the `full` profile (administration) |
+| `branch.list` | work | work, admin | list, read, fork, merge, publish and remove Branches; the `agent` profile |
+| `branch.get` | work | work, admin | list, read, fork, merge, publish and remove Branches; the `agent` profile |
 | `branch.fork` | work | work, admin | list, read, fork, merge, publish and remove Branches; the `agent` profile |
 | `branch.merge` | admin | admin | list, read, fork, merge, publish and remove Branches; the `full` profile (administration) |
 | `branch.publish` | admin | admin | list, read, fork, merge, publish and remove Branches; the `full` profile (administration) |
 | `branch.remove` | admin | admin | retire one Branch in its Store; a folder scope refuses it; the `full` profile (administration) |
 | `commit.list` | work | work, admin | read a Branch's Commit history and compare Commits; the `agent` profile |
-| `commit.get` | admin | admin | read a Branch's Commit history and compare Commits; the `full` profile (administration) |
+| `commit.get` | work | work, admin | read a Branch's Commit history and compare Commits; the `agent` profile |
 | `commit.diff` | work | work, admin | read a Branch's Commit history and compare Commits; the `agent` profile |
 | `file.read` | work | work, admin | read and change files in a Branch; each write is one explicit Commit; the `agent` profile |
-| `file.stat` | admin | admin | read and change files in a Branch; each write is one explicit Commit; the `full` profile (administration) |
+| `file.stat` | work | work, admin | read and change files in a Branch; each write is one explicit Commit; the `agent` profile |
 | `file.list` | work | work, admin | read and change files in a Branch; each write is one explicit Commit; the `agent` profile |
 | `file.glob` | work | work, admin | read and change files in a Branch; each write is one explicit Commit; the `agent` profile |
 | `file.grep` | work | work, admin | read and change files in a Branch; each write is one explicit Commit; the `agent` profile |
@@ -167,21 +175,21 @@ built addon).
 | `file.cp` | admin | admin | read and change files in a Branch; each write is one explicit Commit; the `full` profile (administration) |
 | `file.apply` | admin | admin | read and change files in a Branch; each write is one explicit Commit; the `full` profile (administration) |
 | `sandbox.create` | work | work, admin | start a Sandbox; each mount starts its Store's daemon in it; the `agent` profile |
-| `sandbox.list` | admin | admin | start, read, remove, inspect and check a Sandbox; the `full` profile (administration) |
-| `sandbox.get` | admin | admin | start, read, remove, inspect and check a Sandbox; the `full` profile (administration) |
-| `sandbox.remove` | admin | admin | stop a Sandbox and remove it; the `full` profile (administration) |
+| `sandbox.list` | work | work, admin | start, read, remove, inspect and check a Sandbox; the `agent` profile |
+| `sandbox.get` | work | work, admin | start, read, remove, inspect and check a Sandbox; the `agent` profile |
+| `sandbox.remove` | work | work, admin | stop a Sandbox and remove it; the `agent` profile |
 | `sandbox.files` | admin | admin | start, read, remove, inspect and check a Sandbox; the `full` profile (administration) |
 | `sandbox.log` | admin | admin | start, read, remove, inspect and check a Sandbox; the `full` profile (administration) |
 | `sandbox.tree` | admin | admin | start, read, remove, inspect and check a Sandbox; the `full` profile (administration) |
 | `sandbox.doctor` | admin | admin | start, read, remove, inspect and check a Sandbox; the `full` profile (administration) |
 | `workspace.list` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
-| `workspace.mount` | admin | admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `full` profile (administration) |
+| `workspace.mount` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
 | `workspace.exec` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
 | `workspace.cancel` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
 | `workspace.commit` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
-| `workspace.unmount` | admin | admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `full` profile (administration) |
+| `workspace.unmount` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
 | `workspace.status` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
-| `workspace.changes` | admin | admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `full` profile (administration) |
+| `workspace.changes` | work | work, admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `agent` profile |
 | `workspace.doctor` | admin | admin | mount, run in, cancel, commit and unmount a Workspace explicitly; nothing is implicit; the `full` profile (administration) |
 | `machine.list` | admin | admin | machines hold Stores and workers: read, start, stop, create, change, inspect and check them; the `full` profile (administration) |
 | `machine.get` | admin | admin | machines hold Stores and workers: read, start, stop, create, change, inspect and check them; the `full` profile (administration) |

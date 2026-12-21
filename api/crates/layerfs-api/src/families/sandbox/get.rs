@@ -125,7 +125,8 @@ pub(crate) const CALL: Call = call(
 )
 .reads()
 .form(&FORM)
-.with(&[Section::own("stats", &STATS_KEYS).shaped(&STATS)]);
+.with(&[Section::own("stats", &STATS_KEYS).shaped(&STATS)])
+.agent();
 
 /// Runs `sandbox.get`. Its state starts from records; a Sandbox they say
 /// is ready (or lost, or not answering) is asked for its Workspaces once,

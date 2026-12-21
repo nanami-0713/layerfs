@@ -38,7 +38,8 @@ pub(crate) const CALL: Call = call(
 .reads()
 .form(&FORM)
 .paged(Paging::Cursor)
-.scoped(Rule::Workspace);
+.scoped(Rule::Workspace)
+.agent();
 
 /// Runs `workspace.changes`: one page of at most `limit` overlay rows, read
 /// in the overlay's order (not path order), from where `cursor` left off.

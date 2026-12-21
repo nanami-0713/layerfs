@@ -38,7 +38,7 @@ check and proves a missing, renamed or extra call is reported.
 
 <!-- BEGIN GENERATED: api/scripts/coverage-doc.mjs -->
 
-92 calls in 10 families, counted from the Node table. Calls present: Node 92, CLI 92, MCP 92 (17 in `work`, 75 admin only).
+92 calls in 10 families, counted from the Node table. Calls present: Node 92, CLI 92, MCP 92 (29 in `work`, 63 admin only).
 
 Front-end problems: none.
 
@@ -51,25 +51,25 @@ Front-end problems: none.
 | `home.doctor` | - | full, on_progress() | yes | yes (--progress) | admin |
 | `home.move` | to | - | yes | yes | admin |
 | `project.init` | project, folder | timeout, on_progress() | yes | yes (--progress) | admin |
-| `project.list` | - | store, limit, cursor | yes | yes | admin |
-| `project.get` | project | - | yes | yes | admin |
+| `project.list` | - | store, limit, cursor | yes | yes | yes |
+| `project.get` | project | - | yes | yes | yes |
 | `project.stats` | project | branch, at, path | yes | yes | admin |
 | `project.doctor` | project | on_progress() | yes | yes (--progress) | admin |
 | `project.verify` | project | on_progress() | yes | yes (--progress) | admin |
 | `project.export` | project, destination | branch, at, path, build_against, on_progress() | yes | yes (--progress) | admin |
 | `project.delete` | project | - | yes | yes | admin |
 | `project.hide_path` | project, path | - | yes | yes | admin |
-| `branch.list` | project | prefix, exclude_prefix, limit, cursor | yes | yes | admin |
-| `branch.get` | project, branch | - | yes | yes | admin |
+| `branch.list` | project | prefix, exclude_prefix, limit, cursor | yes | yes | yes |
+| `branch.get` | project, branch | - | yes | yes | yes |
 | `branch.fork` | project, name, ?from | at | yes | yes | yes |
 | `branch.merge` | project, branch, from | into, units, expected, message | yes | yes | admin |
 | `branch.publish` | project, branch | at, expected, force | yes | yes | admin |
 | `branch.remove` | project, branch | - | yes | yes | admin |
 | `commit.list` | project, branch | at, limit, cursor | yes | yes | yes |
-| `commit.get` | project, commit | branch | yes | yes | admin |
+| `commit.get` | project, commit | branch | yes | yes | yes |
 | `commit.diff` | project, ref | from, path, limit, cursor | yes | yes | yes |
 | `file.read` | project, branch, path | at, line, limit, offset, offset_proof | yes | yes | yes |
-| `file.stat` | project, branch, path | at | yes | yes | admin |
+| `file.stat` | project, branch, path | at | yes | yes | yes |
 | `file.list` | project, branch, path | at, limit, cursor | yes | yes | yes |
 | `file.glob` | project, branch, pattern, ?path | patterns, exclude, at, limit, cursor | yes | yes | yes |
 | `file.grep` | project, branch, pattern, ?path | include, exclude, ignore_case, fixed, after_context, before_context, context, files_only, count, paths, at, limit, cursor | yes | yes | yes |
@@ -83,21 +83,21 @@ Front-end problems: none.
 | `file.cp` | project, branch, path, to | from, overwrite, expected, unchanged_since, message | yes | yes | admin |
 | `file.apply` | project, branch, changes | expected, unchanged_since, message | yes | yes (stdin/--from, --patch) | admin |
 | `sandbox.create` | name | machine, image, workspaces, on_progress() | yes | yes (--progress) | yes |
-| `sandbox.list` | - | project, machine, limit, cursor | yes | yes | admin |
-| `sandbox.get` | sandbox | - | yes | yes | admin |
-| `sandbox.remove` | sandbox | force, on_progress() | yes | yes (--progress) | admin |
+| `sandbox.list` | - | project, machine, limit, cursor | yes | yes | yes |
+| `sandbox.get` | sandbox | - | yes | yes | yes |
+| `sandbox.remove` | sandbox | force, on_progress() | yes | yes (--progress) | yes |
 | `sandbox.files` | sandbox, ?path | depth, limit, cursor, byte_offset, byte_length | yes | yes | admin |
 | `sandbox.log` | sandbox | store, limit, cursor | yes | yes | admin |
 | `sandbox.tree` | sandbox | full | yes | yes | admin |
 | `sandbox.doctor` | sandbox | full, on_progress() | yes | yes (--progress) | admin |
 | `workspace.list` | - | sandbox, project, by, limit, cursor | yes | yes | yes |
-| `workspace.mount` | project, branch | sandbox, host, path, name, writeback, allow_other, force | yes | yes | admin |
+| `workspace.mount` | project, branch | sandbox, host, path, name, writeback, allow_other, force | yes | yes | yes |
 | `workspace.exec` | workspace, command | cwd, env, stdin, on_progress() | yes | yes (--progress) | yes |
 | `workspace.cancel` | workspace | exec | yes | yes | yes |
 | `workspace.commit` | workspace | message, expected, force | yes | yes | yes |
-| `workspace.unmount` | workspace | discard, force | yes | yes | admin |
+| `workspace.unmount` | workspace | discard, force | yes | yes | yes |
 | `workspace.status` | workspace | path | yes | yes | yes |
-| `workspace.changes` | workspace | path, limit, cursor | yes | yes | admin |
+| `workspace.changes` | workspace | path, limit, cursor | yes | yes | yes |
 | `workspace.doctor` | workspace | on_progress() | yes | yes (--progress) | admin |
 | `machine.list` | - | - | yes | yes | admin |
 | `machine.get` | machine | - | yes | yes | admin |

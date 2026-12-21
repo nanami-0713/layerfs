@@ -25,7 +25,8 @@ pub(crate) const CALL: Call = call(
     run,
 )
 .form(&FORM)
-.scoped(Rule::Workspace);
+.scoped(Rule::Workspace)
+.agent();
 
 /// Runs `workspace.unmount`.
 fn run(context: &mut Context<'_>, args: &SdkValue) -> Outcome {
