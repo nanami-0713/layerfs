@@ -194,7 +194,8 @@ impl Driver for S3Client {
             });
         }
         if span.length > self.config.part_size || span.length > limits.max_request {
-            return multipart::upload(self, &object, &mut file, span, metadata);
+            drop(file);
+            return multipart::upload(self, &object, path, span, metadata);
         }
         let payload = hash_span(&mut file, span)?;
         let mut headers = metadata_headers(metadata);

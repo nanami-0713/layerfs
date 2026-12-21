@@ -5,7 +5,7 @@
 use crate::backup::bucket::auth::Credentials;
 use crate::backup::bucket::error::RemoteError;
 use crate::backup::bucket::limits::Limits;
-use crate::backup::s3_api::{S3Client, S3Config};
+use crate::backup::s3_api::{S3Client, S3Config, DEFAULT_MAX_CONCURRENCY};
 use std::time::Duration;
 
 const MIB: u64 = 1024 * 1024;
@@ -77,6 +77,7 @@ impl R2Settings {
             connect_timeout: Duration::from_secs(10),
             io_timeout: Duration::from_secs(60),
             part_size: self.part_size,
+            max_concurrency: DEFAULT_MAX_CONCURRENCY,
             limits: limits(),
         })
     }

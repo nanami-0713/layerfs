@@ -5,7 +5,7 @@
 //! short, are `Uncertain` and the request is never sent again.
 use layerfs_store::backup::bucket::{Credentials, Driver, RemoteError, Span};
 use layerfs_store::backup::providers::s3;
-use layerfs_store::backup::s3_api::{S3Client, S3Config, MIN_PART};
+use layerfs_store::backup::s3_api::{S3Client, S3Config, DEFAULT_MAX_CONCURRENCY, MIN_PART};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -188,6 +188,7 @@ fn client(endpoint: &str) -> S3Client {
         connect_timeout: WAIT,
         io_timeout: WAIT,
         part_size: MIN_PART,
+        max_concurrency: DEFAULT_MAX_CONCURRENCY,
         limits: s3::limits(),
     })
     .unwrap()

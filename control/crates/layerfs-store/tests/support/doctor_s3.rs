@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use layerfs_store::backup::bucket::Credentials;
 use layerfs_store::backup::providers::s3;
-use layerfs_store::backup::s3_api::{S3Client, S3Config, MIN_PART};
+use layerfs_store::backup::s3_api::{S3Client, S3Config, DEFAULT_MAX_CONCURRENCY, MIN_PART};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -109,6 +109,7 @@ impl Server {
             connect_timeout: Duration::from_secs(2),
             io_timeout: Duration::from_secs(2),
             part_size: MIN_PART,
+            max_concurrency: DEFAULT_MAX_CONCURRENCY,
             limits: s3::limits(),
         }
     }

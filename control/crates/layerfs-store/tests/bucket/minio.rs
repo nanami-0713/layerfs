@@ -10,7 +10,9 @@
 use layerfs_store::backup::bucket::pieces;
 use layerfs_store::backup::bucket::{Driver, Limits, Metadata, RemoteError, Span};
 use layerfs_store::backup::providers::s3::{self, MinioSettings};
-use layerfs_store::backup::s3_api::{part_size, S3Client, S3Config, MAX_PARTS, MIN_PART};
+use layerfs_store::backup::s3_api::{
+    part_size, S3Client, S3Config, DEFAULT_MAX_CONCURRENCY, MAX_PARTS, MIN_PART,
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -202,6 +204,7 @@ fn part_sizes_and_config_refusals() {
         connect_timeout: Duration::from_secs(1),
         io_timeout: Duration::from_secs(1),
         part_size: MIN_PART,
+        max_concurrency: DEFAULT_MAX_CONCURRENCY,
         limits: s3::limits(),
     };
     // https:// needs the tls feature; without it the endpoint is refused before anything is sent
@@ -246,6 +249,12 @@ fn part_sizes_and_config_refusals() {
     let mut bad = config("http://127.0.0.1:9");
     bad.bucket = "No_Caps".to_owned();
     assert!(S3Client::new(bad).is_err());
+    let mut zero_concurrency = config("http://127.0.0.1:9");
+    zero_concurrency.max_concurrency = 0;
+    assert!(matches!(
+        S3Client::new(zero_concurrency),
+        Err(RemoteError::Invalid(_))
+    ));
     // nothing listens on port 9: refused before any byte is sent
     let client = S3Client::new(config("http://127.0.0.1:9")).unwrap();
     assert!(matches!(client.stat("x"), Err(RemoteError::Unavailable(_))));
