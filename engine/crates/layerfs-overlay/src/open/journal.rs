@@ -111,3 +111,80 @@ impl<R: Ord + Copy, V: Copy> OwnerTable<R, V> {
         self.requests.rollback();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_map_put_remove_commit_and_rollback_lifo() {
+        let mut map = JournalMap::<u64, &'static str>::default();
+        map.put(1, "a");
+        map.put(2, "b");
+        map.commit();
+        assert_eq!(map.rows.get(&1), Some(&"a"));
+        assert_eq!(map.rows.get(&2), Some(&"b"));
+
+        // Overwrite existing, insert new, overwrite new, remove existing, remove absent.
+        map.put(1, "a2");
+        map.put(1, "a3");
+        map.put(3, "c");
+        map.remove(2);
+        map.remove(99);
+        assert_eq!(map.rows.get(&1), Some(&"a3"));
+        assert_eq!(map.rows.get(&2), None);
+        assert_eq!(map.rows.get(&3), Some(&"c"));
+
+        // Rollback restores committed snapshot in exact reverse order.
+        map.rollback();
+        assert_eq!(map.rows.get(&1), Some(&"a"));
+        assert_eq!(map.rows.get(&2), Some(&"b"));
+        assert_eq!(map.rows.get(&3), None);
+
+        // Subsequent rollback after commit is a no-op.
+        map.put(4, "d");
+        map.commit();
+        map.rollback();
+        assert_eq!(map.rows.get(&4), Some(&"d"));
+    }
+
+    #[test]
+    fn owner_table_insert_update_remove_and_rollback() {
+        let mut table = OwnerTable::<u64, u32>::default();
+        table.insert(10, 100, 1, "dup").unwrap();
+        table.insert(20, 200, 2, "dup").unwrap();
+        table.commit();
+
+        // Duplicate request is refused without mutating state.
+        assert!(matches!(
+            table.insert(30, 100, 3, "dup"),
+            Err(OverlayError::Invalid("dup"))
+        ));
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.get(10), Some((1, 100)));
+        assert_eq!(table.retained(200), Some(2));
+        assert!(table.any_request(150..=250));
+        assert!(!table.any_request(300..=400));
+
+        // Update and remove with exact predicate.
+        table.update(10, 11).unwrap();
+        assert_eq!(table.retained(100), Some(11));
+        assert!(matches!(table.update(999, 0), Err(OverlayError::Stale)));
+        assert!(matches!(
+            table.remove(20, |v| *v == 999),
+            Err(OverlayError::Stale)
+        ));
+        assert_eq!(table.remove(20, |v| *v == 2).unwrap(), 200);
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.retained(200), None);
+        assert_eq!(table.values().copied().collect::<Vec<_>>(), vec![(11, 100)]);
+
+        // Rollback reverts both owner and request indexes together.
+        table.rollback();
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.get(10), Some((1, 100)));
+        assert_eq!(table.get(20), Some((2, 200)));
+        assert_eq!(table.retained(100), Some(1));
+        assert_eq!(table.retained(200), Some(2));
+    }
+}

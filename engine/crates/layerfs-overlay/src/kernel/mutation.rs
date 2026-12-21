@@ -54,7 +54,8 @@ impl Overlay {
         let (kernel, key) = (Some(mount.owner), i64::from_be_bytes(request));
         let file = match (created, open) {
             (true, Some(writable)) => {
-                if let Some(file) = self.open.borrow().files.retained((mount.owner, key)) {
+                let existing = self.open.borrow().files.retained((mount.owner, key));
+                if let Some(file) = existing {
                     Some(file)
                 } else {
                     // One custody row write covers the lookup and the descriptor.

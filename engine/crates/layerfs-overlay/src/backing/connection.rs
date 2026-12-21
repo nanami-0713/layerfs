@@ -100,6 +100,16 @@ impl Overlay {
     pub fn close_database_file(self) -> OverlayResult<crate::ClosedFile> {
         self.connection.flush_prepared_statement_cache();
         let open = self.open.into_inner();
+        #[cfg(any(test, feature = "fault-injection"))]
+        if let Some(error) = crate::backing::fault::check_close_refusal() {
+            return Err(OverlayError::Uncertain {
+                cause: Box::new(OverlayError::Close(Box::new(crate::CloseFailure::retain(
+                    (self.connection, error),
+                    open,
+                )))),
+                completion: None,
+            });
+        }
         self.connection
             .close()
             .map_err(|refused| OverlayError::Uncertain {

@@ -99,3 +99,149 @@ impl ReplyTickets {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn pub_token(engine: u64, revision: i64, generation: i64) -> Publication {
+        Publication {
+            engine,
+            revision,
+            generation: Generation(generation),
+        }
+    }
+
+    #[test]
+    fn issue_settle_pending_last_and_watched_transitions() {
+        let tickets = ReplyTickets::new(42);
+        assert!(!tickets.pending());
+        assert_eq!(tickets.count(), 0);
+        assert!(!tickets.watch());
+
+        let p1 = pub_token(42, 1, 1);
+        let p2 = pub_token(42, 2, 1);
+        tickets.issue(p1);
+        tickets.issue(p2);
+        assert!(tickets.pending());
+        assert_eq!(tickets.count(), 2);
+
+        // Unwatched drain: first is Pending, second is Last.
+        assert_eq!(tickets.attempted(p1).unwrap(), Settled::Pending);
+        assert_eq!(tickets.count(), 1);
+        assert_eq!(tickets.attempted(p2).unwrap(), Settled::Last);
+        assert!(!tickets.pending());
+        assert_eq!(tickets.count(), 0);
+
+        // Watched drain: watch() returns true while pending and last attempt returns Watched.
+        let p3 = pub_token(42, 3, 2);
+        let p4 = pub_token(42, 4, 2);
+        tickets.issue(p3);
+        tickets.issue(p4);
+        assert!(tickets.watch());
+        assert_eq!(tickets.attempted(p3).unwrap(), Settled::Pending);
+        assert_eq!(tickets.attempted(p4).unwrap(), Settled::Watched);
+
+        // Subsequent unwatched cycle returns Last (watched was consumed).
+        let p5 = pub_token(42, 5, 2);
+        tickets.issue(p5);
+        assert_eq!(tickets.attempted(p5).unwrap(), Settled::Last);
+    }
+
+    #[test]
+    fn withdraw_clears_ticket_and_resets_watched_when_empty() {
+        let tickets = ReplyTickets::new(7);
+        let p1 = pub_token(7, 10, 1);
+        let p2 = pub_token(7, 11, 1);
+        tickets.issue(p1);
+        tickets.issue(p2);
+        assert!(tickets.watch());
+
+        // Withdrawing one leaves watched intact.
+        tickets.withdraw(10);
+        assert!(matches!(tickets.attempted(p1), Err(OverlayError::Stale)));
+        assert_eq!(tickets.count(), 1);
+
+        // Withdrawing the last clears watched.
+        tickets.withdraw(11);
+        assert!(!tickets.pending());
+
+        let p3 = pub_token(7, 12, 1);
+        tickets.issue(p3);
+        assert_eq!(tickets.attempted(p3).unwrap(), Settled::Last);
+    }
+
+    #[test]
+    fn stale_engine_generation_and_duplicate_attempts_are_rejected() {
+        let tickets = ReplyTickets::new(9);
+        let valid = pub_token(9, 100, 3);
+        tickets.issue(valid);
+
+        assert!(matches!(
+            tickets.attempted(pub_token(10, 100, 3)),
+            Err(OverlayError::Stale)
+        ));
+        assert!(matches!(
+            tickets.attempted(pub_token(9, 100, 4)),
+            Err(OverlayError::Stale)
+        ));
+        assert!(matches!(
+            tickets.attempted(pub_token(9, 101, 3)),
+            Err(OverlayError::Stale)
+        ));
+        assert_eq!(tickets.count(), 1);
+
+        assert_eq!(tickets.attempted(valid).unwrap(), Settled::Last);
+        assert!(matches!(tickets.attempted(valid), Err(OverlayError::Stale)));
+    }
+
+    #[test]
+    fn page_returns_ordered_cursor_slices() {
+        let tickets = ReplyTickets::new(3);
+        for rev in [5, 2, 9, 1, 7] {
+            tickets.issue(pub_token(3, rev, rev * 10));
+        }
+        let first = tickets.page(0, 2);
+        assert_eq!(
+            first.iter().map(|p| p.revision).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        let second = tickets.page(2, 2);
+        assert_eq!(
+            second.iter().map(|p| p.revision).collect::<Vec<_>>(),
+            vec![5, 7]
+        );
+        let third = tickets.page(7, 10);
+        assert_eq!(
+            third.iter().map(|p| p.revision).collect::<Vec<_>>(),
+            vec![9]
+        );
+    }
+
+    #[test]
+    fn poisoned_mutex_recovers_without_losing_ticket_state() {
+        let tickets = Arc::new(ReplyTickets::new(55));
+        let p1 = pub_token(55, 1, 1);
+        let p2 = pub_token(55, 2, 1);
+        tickets.issue(p1);
+        tickets.issue(p2);
+        assert!(tickets.watch());
+
+        let poisoner = Arc::clone(&tickets);
+        let joined = std::thread::spawn(move || {
+            let _guard = poisoner.state.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(tickets.state.is_poisoned());
+
+        assert!(tickets.pending());
+        assert_eq!(tickets.count(), 2);
+        assert_eq!(tickets.page(0, 10).len(), 2);
+        assert_eq!(tickets.attempted(p1).unwrap(), Settled::Pending);
+        assert_eq!(tickets.attempted(p2).unwrap(), Settled::Watched);
+        assert!(!tickets.pending());
+    }
+}
