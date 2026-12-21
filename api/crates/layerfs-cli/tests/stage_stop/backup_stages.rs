@@ -222,6 +222,41 @@ fn create_case(
     // I1–I3
     let settled = expect(&h, "s/p", Some(&landed), committed, None);
     assert_settled_invariants(&h.home, "s", &settled);
+    if committed && matches!(how, Kill::Sigint) {
+        let record = layerfs_home::disk::read_record(&paths::store_record(&h.home, "s"))
+            .unwrap()
+            .expect("store record");
+        assert!(record.get("op").is_none(), "{point}: {record:?}");
+        assert_eq!(
+            record.get("last_op").and_then(|v| v.get_text("outcome")),
+            Some("stopped"),
+            "{point}: {record:?}"
+        );
+        let link = record
+            .get("backups")
+            .and_then(|b| b.get("b"))
+            .unwrap_or_else(|| panic!("{point}: missing backups.b: {record:?}"));
+        assert_eq!(link.get_text("file"), Some("s"), "{point}: {link:?}");
+        assert!(
+            link.get_text("heads").is_some_and(|heads| !heads.is_empty()),
+            "{point}: {link:?}"
+        );
+        assert!(link.get("attempt").is_none(), "{point}: {link:?}");
+        assert!(link.get("sending").is_none(), "{point}: {link:?}");
+        let last = link
+            .get("last")
+            .unwrap_or_else(|| panic!("{point}: missing last: {link:?}"));
+        assert_eq!(last.get_text("op"), Some("create"), "{point}: {last:?}");
+        assert!(
+            last.get_int("bytes").is_some_and(|bytes| bytes > 0),
+            "{point}: {last:?}"
+        );
+        assert_eq!(
+            last.get_text("sha256"),
+            now.as_deref(),
+            "{point}: {last:?}"
+        );
+    }
     // I4: the create again uploads the Store's copy
     let again = call(&h.home, &["backup", "create", "s", "b", "--detail"]);
     assert_eq!(again.get_text("outcome"), Some("created"), "{again:?}");
