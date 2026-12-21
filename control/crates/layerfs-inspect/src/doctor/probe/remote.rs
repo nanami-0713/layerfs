@@ -27,13 +27,15 @@
 //! The wire form ([`encode`], [`decode`]) is a list, in tree order (the
 //! Sandbox, then each daemon followed by its Workspaces), of
 //! `{ <kind>: <name>, id, fields: { .. }, depends: [<id>], status, check,
-//! message, evidence, no_fix_reason, blocked_by, reason }`, each of the
-//! last six only when the verdict has it. The node's own fields are kept
-//! under `fields` because they carry `state` with its companions (`reason`,
-//! `blocked_by`), which would collide with the verdict's. No remedy
-//! travels: none is proven for these three kinds (an answer carrying one
-//! does not decode).
+//! message, evidence, remedy, no_fix_reason, blocked_by, reason }`, each of
+//! the last seven only when the verdict has it. The node's own fields are
+//! kept under `fields` because they carry `state` with its companions
+//! (`reason`, `blocked_by`), which would collide with the verdict's. Any
+//! decoded `remedy` is validated against the host's [`PROOFS`] table,
+//! allowed [`Safety`] words and step fields; responses omitting `remedy`
+//! remain valid.
 use super::{budget, daemon, sandbox, workspace, Options, Probe};
+use crate::doctor::remedy::{self, Remedy, Safety, Step};
 use crate::doctor::verdict::{Blocked, Reason, Status, Verdict};
 use crate::node::kind::{Id, Kind};
 use crate::node::Node;
@@ -471,10 +473,6 @@ pub fn encode(nodes: &[(Node, Verdict)]) -> SdkValue {
 }
 
 fn item(node: &Node, verdict: &Verdict) -> SdkValue {
-    debug_assert!(
-        verdict.remedy.is_none(),
-        "no remedy travels in doctor.sandbox"
-    );
     let mut map = vec![
         node.id.key(),
         ("id".to_owned(), SdkValue::text(node.id.to_string())),
@@ -500,6 +498,9 @@ fn item(node: &Node, verdict: &Verdict) -> SdkValue {
     if verdict.evidence != SdkValue::Null {
         put("evidence", verdict.evidence.clone());
     }
+    if let Some(remedy) = &verdict.remedy {
+        put("remedy", encode_remedy(remedy));
+    }
     if let Some(why) = &verdict.no_fix_reason {
         put("no_fix_reason", SdkValue::text(why));
     }
@@ -510,6 +511,26 @@ fn item(node: &Node, verdict: &Verdict) -> SdkValue {
         put("reason", SdkValue::text(reason.word()));
     }
     SdkValue::Map(map)
+}
+
+fn encode_remedy(remedy: &Remedy) -> SdkValue {
+    let steps = remedy
+        .steps
+        .iter()
+        .map(|step| {
+            SdkValue::map([
+                ("call", SdkValue::text(step.call)),
+                ("args", step.args.clone()),
+                ("safety", SdkValue::text(step.safety.word())),
+            ])
+        })
+        .collect();
+    SdkValue::map([
+        ("id", SdkValue::text(remedy.id)),
+        ("steps", SdkValue::List(steps)),
+        ("impact", SdkValue::text(&remedy.impact)),
+        ("proven_by", SdkValue::text(remedy.proven_by)),
+    ])
 }
 
 /// An answer that is not a well-formed `doctor.sandbox` answer for its
@@ -564,9 +585,10 @@ fn one(item: &SdkValue) -> Result<(Node, Verdict), Unreadable> {
     if item.get_text(id.kind.word()) != Some(id.name.as_str()) {
         return Err(Unreadable("a kind key that is not its id's"));
     }
-    if item.get("remedy").is_some() {
-        return Err(Unreadable("a remedy"));
-    }
+    let remedy = match item.get("remedy") {
+        None | Some(SdkValue::Null) => None,
+        Some(value) => Some(remedy_of(value)?),
+    };
     let fields = match item.get("fields") {
         Some(SdkValue::Map(fields)) => fields.clone(),
         _ => return Err(Unreadable("fields")),
@@ -610,17 +632,23 @@ fn one(item: &SdkValue) -> Result<(Node, Verdict), Unreadable> {
         check,
         message: text("message"),
         evidence: item.get("evidence").cloned().unwrap_or(SdkValue::Null),
-        remedy: None,
+        remedy,
         no_fix_reason: text("no_fix_reason"),
         blocked_by,
         reason,
     };
     let finding = matches!(status, Status::Notice | Status::Warning | Status::Error);
-    let shaped = match status {
-        Status::Ok => verdict.check.is_none() && verdict.message.is_none(),
-        Status::NotChecked => verdict.blocked_by.is_some() != verdict.reason.is_some(),
-        _ => finding && verdict.check.is_some() && verdict.message.is_some(),
+    let remedy_allowed = matches!(status, Status::Warning | Status::Error);
+    let remedy_ok = match &verdict.remedy {
+        None => true,
+        Some(_) => remedy_allowed && verdict.no_fix_reason.is_none(),
     };
+    let shaped = remedy_ok
+        && match status {
+            Status::Ok => verdict.check.is_none() && verdict.message.is_none(),
+            Status::NotChecked => verdict.blocked_by.is_some() != verdict.reason.is_some(),
+            _ => finding && verdict.check.is_some() && verdict.message.is_some(),
+        };
     if !shaped {
         return Err(Unreadable("a verdict of no known shape"));
     }
@@ -632,6 +660,59 @@ fn one(item: &SdkValue) -> Result<(Node, Verdict), Unreadable> {
         },
         verdict,
     ))
+}
+
+/// Validates and decodes `{ id, steps: [{ call, args, safety }], impact, proven_by }`
+/// against the host's `PROOFS` table, `Safety` words, and call-table step fields.
+fn remedy_of(value: &SdkValue) -> Result<Remedy, Unreadable> {
+    let SdkValue::Map(_) = value else {
+        return Err(Unreadable("a remedy"));
+    };
+    let id = value.get_text("id").ok_or(Unreadable("a remedy id"))?;
+    let proof = remedy::proof_of(id).ok_or(Unreadable("an unproven remedy"))?;
+    let proven_by = value
+        .get_text("proven_by")
+        .ok_or(Unreadable("a remedy proof"))?;
+    if proven_by != proof.test {
+        return Err(Unreadable("a remedy proof of another build"));
+    }
+    let impact = value
+        .get_text("impact")
+        .ok_or(Unreadable("a remedy impact"))?
+        .to_owned();
+    let SdkValue::List(raw_steps) = value.get("steps").ok_or(Unreadable("remedy steps"))? else {
+        return Err(Unreadable("remedy steps"));
+    };
+    if raw_steps.is_empty() {
+        return Err(Unreadable("empty remedy steps"));
+    }
+    let mut steps = Vec::with_capacity(raw_steps.len());
+    for raw in raw_steps {
+        let SdkValue::Map(_) = raw else {
+            return Err(Unreadable("a remedy step"));
+        };
+        let call_name = raw
+            .get_text("call")
+            .ok_or(Unreadable("a remedy step call"))?;
+        let args = raw.get("args").ok_or(Unreadable("remedy step args"))?;
+        let call = remedy::validate_step_call(proof.remedy, call_name, args)
+            .ok_or(Unreadable("an invalid remedy step"))?;
+        let safety = raw
+            .get_text("safety")
+            .and_then(Safety::named)
+            .ok_or(Unreadable("a remedy step safety"))?;
+        steps.push(Step {
+            call,
+            args: args.clone(),
+            safety,
+        });
+    }
+    Ok(Remedy {
+        id: proof.remedy,
+        steps,
+        impact,
+        proven_by: proof.test,
+    })
 }
 
 /// `{ <kind>: <name>, status }`.

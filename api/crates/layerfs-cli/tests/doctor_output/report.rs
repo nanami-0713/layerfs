@@ -82,16 +82,18 @@ fn home_doctor_text_names_each_node_that_is_not_ok() {
     assert_eq!(words(home_line)[1], "error", "{text}");
     assert_eq!(words(home_line)[2], "home.record:", "{text}");
     assert!(home_line.contains("bad"), "{text}");
-    // no shell line repairs a record that does not parse: no fix
+    // no shell line repairs a record that does not parse: guidance, never fix
     assert!(!home_line.contains("fix: "), "{text}");
+    assert!(home_line.contains("guidance: "), "{text}");
     assert!(lines.last().unwrap().contains("counts: "), "{text}");
     assert!(lines.last().unwrap().contains("error"), "{text}");
-    // the JSON short form: the path to the home's error, no `ok`
+    // the JSON short form: the path to the home's error, no `ok`, with `no_fix_reason`
     let json = layerfs(&home, &["home", "doctor", "--json"]);
     let json = layerfs_api::json::parse(String::from_utf8_lossy(&json.stdout).trim()).unwrap();
     assert!(json.get("ok").is_none(), "{json:?}");
     assert_eq!(json.get_text("status"), Some("error"), "{json:?}");
     assert_eq!(json.get_text("check"), Some("home.record"), "{json:?}");
+    assert!(json.get_text("no_fix_reason").is_some(), "{json:?}");
     assert_eq!(
         layerfs(&home, &["home", "doctor", "--all"]).status.code(),
         Some(2)

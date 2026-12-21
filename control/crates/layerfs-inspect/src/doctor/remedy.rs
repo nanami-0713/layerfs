@@ -23,6 +23,14 @@ pub enum Safety {
 }
 
 impl Safety {
+    /// Every safety level, in order of increasing impact.
+    pub const ALL: [Safety; 4] = [
+        Safety::Read,
+        Safety::Safe,
+        Safety::Disruptive,
+        Safety::Destructive,
+    ];
+
     /// Its word.
     pub fn word(self) -> &'static str {
         match self {
@@ -31,6 +39,11 @@ impl Safety {
             Safety::Disruptive => "disruptive",
             Safety::Destructive => "destructive",
         }
+    }
+
+    /// The safety level whose word is `word`.
+    pub fn named(word: &str) -> Option<Safety> {
+        Self::ALL.into_iter().find(|safety| safety.word() == word)
     }
 }
 
@@ -94,8 +107,104 @@ pub struct Proof {
     pub test: &'static str,
 }
 
-/// Every proven remedy (piece F adds the Ephemeral-AI-Lab/layerfs#748 one).
-pub const PROOFS: &[Proof] = &[Proof {
-    remedy: "store.mount_holders.settle_release",
-    test: "tests/standalone/doctor_remedy_proofs.rs::store_mount_holders_settle_release",
-}];
+/// Every proven remedy.
+pub const PROOFS: &[Proof] = &[
+    Proof {
+        remedy: "store.mount_holders.settle_release",
+        test: "tests/standalone/doctor_remedy_proofs.rs::store_mount_holders_settle_release",
+    },
+    Proof {
+        remedy: "sandbox.remove_dangling",
+        test: "tests/standalone/doctor_remedy_proofs.rs::sandbox_remove_dangling",
+    },
+    Proof {
+        remedy: "store.leftovers.compact",
+        test: "tests/standalone/doctor_remedy_proofs.rs::store_leftovers_compact",
+    },
+    Proof {
+        remedy: "store.format.upgrade",
+        test: "tests/standalone/doctor_remedy_proofs.rs::store_format_upgrade",
+    },
+];
+
+/// The proof entry for `remedy`, when `PROOFS` contains it.
+pub(crate) fn proof_of(remedy: &str) -> Option<&'static Proof> {
+    PROOFS.iter().find(|proof| proof.remedy == remedy)
+}
+
+/// Allowed call and call-table argument fields for one proven remedy step.
+struct StepSpec {
+    remedy: &'static str,
+    call: &'static str,
+    required: &'static [&'static str],
+    allowed: &'static [&'static str],
+}
+
+const STEP_SPECS: &[StepSpec] = &[
+    StepSpec {
+        remedy: "store.mount_holders.settle_release",
+        call: "store.repair_mount_holders",
+        required: &["project", "branch", "action"],
+        allowed: &[
+            "project",
+            "branch",
+            "action",
+            "op",
+            "expect_dead",
+            "force",
+            "limit",
+            "cursor",
+        ],
+    },
+    StepSpec {
+        remedy: "sandbox.remove_dangling",
+        call: "sandbox.remove",
+        required: &["sandbox"],
+        allowed: &["sandbox", "force"],
+    },
+    StepSpec {
+        remedy: "store.leftovers.compact",
+        call: "store.compact",
+        required: &["store"],
+        allowed: &["store"],
+    },
+    StepSpec {
+        remedy: "store.format.upgrade",
+        call: "store.upgrade",
+        required: &["store"],
+        allowed: &["store"],
+    },
+];
+
+/// Validates a remote step's `call` and `args` against the host's proven
+/// remedy step specification; returns the static call name when valid.
+pub(crate) fn validate_step_call(
+    remedy_id: &str,
+    call: &str,
+    args: &SdkValue,
+) -> Option<&'static str> {
+    let spec = STEP_SPECS
+        .iter()
+        .find(|spec| spec.remedy == remedy_id && spec.call == call)?;
+    let SdkValue::Map(fields) = args else {
+        return None;
+    };
+    let mut seen: Vec<&str> = Vec::with_capacity(fields.len());
+    for (key, _) in fields {
+        let key = key.as_str();
+        if !spec.allowed.contains(&key) || seen.contains(&key) {
+            return None;
+        }
+        seen.push(key);
+    }
+    for req in spec.required {
+        let present = fields
+            .iter()
+            .find(|(key, _)| key == req)
+            .is_some_and(|(_, value)| *value != SdkValue::Null);
+        if !present {
+            return None;
+        }
+    }
+    Some(spec.call)
+}

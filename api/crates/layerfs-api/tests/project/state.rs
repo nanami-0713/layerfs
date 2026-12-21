@@ -372,9 +372,8 @@ mod with_a_store {
         let row = &items(&ok(&home, "project.list", &[]))[0];
         assert_eq!(row.get("blocked_by"), Some(&by), "{row:?}");
         // the doctor's finding is `store.format` with reason `outdated`; it
-        // names `store upgrade` as a reason, not a remedy, since no proof
-        // test covers that call yet (layerfs-project#227 D6), and the
-        // project under it is not checked, blocked by the Store
+        // emits the proven `store.format.upgrade` remedy (`store upgrade`),
+        // and the project under it is not checked, blocked by the Store
         let report = ok(
             &home,
             "store.doctor",
@@ -386,12 +385,13 @@ mod with_a_store {
         assert_eq!(report.get_text("message"), Some(message.as_str()));
         let evidence = report.get("evidence").expect("evidence");
         assert_eq!(evidence.get_text("reason"), Some("outdated"), "{report:?}");
-        assert!(
-            matches!(report.get("remedy"), None | Some(SdkValue::Null)),
+        let remedy = report.get("remedy").expect("proven remedy");
+        assert_eq!(
+            remedy.get_text("id"),
+            Some("store.format.upgrade"),
             "{report:?}"
         );
-        let why = report.get_text("no_fix_reason").unwrap_or_default();
-        assert!(why.contains("layerfs store upgrade"), "{report:?}");
+        assert!(report.get("no_fix_reason").is_none(), "{report:?}");
         let Some(SdkValue::List(projects)) = report.get("projects") else {
             panic!("{report:?}");
         };

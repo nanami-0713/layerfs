@@ -323,15 +323,16 @@ never unhidden) and no Store that hides a path: back it up again first.
 ### backup.doctor
 
 ```text
-layerfs backup doctor <bucket>
-layerfs.backup.doctor("bucket")
+layerfs backup doctor <bucket> [--progress]
+layerfs.backup.doctor("bucket", { on_progress })
 ```
 
 Check that the bucket answers one signed read with the saved credentials.
 
 The [finding contract](../../control/doctor/findings.md) defines status, rollup, evidence and
-remedies. `--detail` includes all checked nodes. In the CLI, `--fail-on`
-sets which finding status exits 1.
+remedies. `--detail` includes all checked nodes, and `--progress` (`on_progress`
+in Node) streams each finished node event like the other doctor calls. In the
+CLI, `--fail-on` sets which finding status exits 1.
 
 Source: [`backup.doctor`](../../../../api/crates/layerfs-api/src/families/backup/doctor.rs).
 

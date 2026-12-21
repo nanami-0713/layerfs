@@ -16,7 +16,7 @@ fn declaring(option: &str) -> Vec<String> {
 
 #[test]
 fn progress_functions_are_declared_by_their_calls() {
-    // six of them doctors: each finished thing is one event
+    // seven of them doctors: each finished thing is one event
     assert_eq!(
         declaring("on_progress"),
         [
@@ -42,7 +42,8 @@ fn progress_functions_are_declared_by_their_calls() {
             "store.doctor",
             "store.verify",
             "backup.create",
-            "backup.restore"
+            "backup.restore",
+            "backup.doctor"
         ]
     );
     // `workspace.exec` declares no output functions: its output is in the
@@ -59,7 +60,7 @@ fn progress_functions_are_declared_by_their_calls() {
                 .count()
         })
         .sum();
-    assert_eq!(functions, 23);
+    assert_eq!(functions, 24);
 }
 
 #[test]

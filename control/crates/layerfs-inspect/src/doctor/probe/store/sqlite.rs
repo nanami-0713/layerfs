@@ -5,12 +5,18 @@
 //! the mount holders; its heads, against each bucket link, `store.backup`.
 use super::{mount_holders, schema, worker, Findings, BACKUP, CONNECTION, FORMAT, IDENTITY};
 use crate::doctor::probe::Probe;
+use crate::doctor::remedy::{Remedy, Safety, Step};
 use crate::doctor::verdict::{Reason, Status, Verdict};
 use layerfs_home::disk::paths;
 use layerfs_protocol::sdk::{SdkRefusal, SdkValue};
 use layerfs_store::admin::record::identity::Identity;
 use layerfs_store::admin::record::store::StoreRecord;
 use layerfs_store::admin::route::executor::{self, Executor};
+
+/// The remedy's id in `PROOFS` for an outdated SQLite Store format.
+pub const FORMAT_REMEDY: &str = "store.format.upgrade";
+/// The call `store.format.upgrade` runs.
+pub const UPGRADE_CALL: &str = "store.upgrade";
 
 /// Probes sqlite Store `record`.
 pub(super) fn probe(probe: &Probe<'_>, record: &StoreRecord, identity: &Identity) -> Verdict {
@@ -35,7 +41,7 @@ pub(super) fn probe(probe: &Probe<'_>, record: &StoreRecord, identity: &Identity
         Ok(found) => found,
         Err(error) => return unreached(&machine, &error),
     };
-    if let Some(verdict) = reached(&found, &machine) {
+    if let Some(verdict) = reached(name, &found, &machine) {
         return verdict;
     }
     let mut findings = Findings::default();
@@ -73,7 +79,7 @@ fn unreached(machine: &str, error: &SdkRefusal) -> Verdict {
 
 /// The shallow cut's first finding, of the connection, the id and the
 /// format; None when all three pass.
-fn reached(found: &SdkValue, machine: &str) -> Option<Verdict> {
+fn reached(store: &str, found: &SdkValue, machine: &str) -> Option<Verdict> {
     let text = |key: &str| found.get_text(key).map(str::to_owned);
     let on = || ("machine", SdkValue::text(machine));
     if found.get("found") != Some(&SdkValue::Bool(true)) {
@@ -115,6 +121,15 @@ fn reached(found: &SdkValue, machine: &str) -> Option<Verdict> {
     let format = found.get("format");
     if let Some(why) = text("outdated") {
         let reason = ("reason", SdkValue::text("outdated"));
+        let step = Step {
+            call: UPGRADE_CALL,
+            args: SdkValue::map([("store", SdkValue::text(store))]),
+            safety: Safety::Safe,
+        };
+        let impact = format!(
+            "upgrades Store {store} in place to this build's schema format in one transaction"
+        );
+        let remedy = Remedy::proven(FORMAT_REMEDY, vec![step], impact);
         return Some(
             Verdict::found(
                 Status::Error,
@@ -122,7 +137,10 @@ fn reached(found: &SdkValue, machine: &str) -> Option<Verdict> {
                 format!("its file is of an older format: {why}"),
             )
             .evidence(schema::with_format(vec![reason, on()], format))
-            .no_fix("no remedy is proven yet: `layerfs store upgrade` brings an older format to this build's, and has no proof test"),
+            .remedy(
+                remedy,
+                "no remedy is proven yet: `layerfs store upgrade` brings an older format to this build's, and has no proof test",
+            ),
         );
     }
     if let Some(why) = text("schema_error") {

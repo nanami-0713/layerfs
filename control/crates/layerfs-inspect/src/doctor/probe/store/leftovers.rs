@@ -8,6 +8,7 @@
 //! settles and deletes nothing; no remedy is proven (D6), so its reason
 //! names the call.
 use super::LEFTOVERS;
+use crate::doctor::remedy::{Remedy, Safety, Step};
 use crate::doctor::verdict::{Status, Verdict};
 use layerfs_home::record::intent::Standing;
 use layerfs_home::reply::outcome::shell_word;
@@ -15,6 +16,9 @@ use layerfs_protocol::sdk::SdkValue;
 use layerfs_store::admin::record::store::StoreRecord;
 use layerfs_store::admin::status::get::leftovers_shown;
 use std::path::Path;
+
+/// The remedy's id in `PROOFS`.
+pub const REMEDY: &str = "store.leftovers.compact";
 
 /// The maintenance call that settles a dead `op` and deletes every kind
 /// of leftover.
@@ -80,9 +84,22 @@ pub fn check(home: &Path, record: &StoreRecord) -> Verdict {
         ("leftover_bytes", bytes),
         ("cleaned_by", call(count > 0)),
     ]);
+    let step = Step {
+        call: CALL,
+        args: SdkValue::map([("store", SdkValue::text(record.name()))]),
+        safety: Safety::Safe,
+    };
+    let impact = format!(
+        "settles the ended operation and deletes leftover staging files in Store {}",
+        record.name()
+    );
+    let remedy = Remedy::proven(REMEDY, vec![step], impact);
     Verdict::found(Status::Warning, LEFTOVERS, message)
         .evidence(evidence)
-        .no_fix(format!(
-            "no proven remedy (D6), and a doctor settles and deletes nothing: `{line}` settles the operation and deletes every leftover; the Store's other maintenance calls (`store move`, `store upgrade`, `backup create`, `backup restore`) do too, a compaction's leftover aside"
-        ))
+        .remedy(
+            remedy,
+            format!(
+                "no proven remedy (D6), and a doctor settles and deletes nothing: `{line}` settles the operation and deletes every leftover; the Store's other maintenance calls (`store move`, `store upgrade`, `backup create`, `backup restore`) do too, a compaction's leftover aside"
+            ),
+        )
 }

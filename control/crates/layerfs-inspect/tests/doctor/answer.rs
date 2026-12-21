@@ -243,6 +243,7 @@ fn short_is_the_path_to_each_node_that_is_not() {
         ("status", text("warning")),
         ("check", text("machine.daemon")),
         ("message", text("the daemon is of another build")),
+        ("no_fix_reason", text("no proven call replaces it yet")),
         (
             "sandboxes",
             SdkValue::List(vec![
@@ -308,6 +309,64 @@ fn short_of_a_bad_leaf_root() {
         ("message", text("no answer")),
     ]);
     assert_eq!(answer::short(&report, &argv), expected);
+}
+
+#[test]
+fn short_includes_no_fix_reason_on_error_and_warning_and_omits_it_on_ok_and_notice() {
+    let err = walked(
+        "store:broken",
+        Verdict::found(Status::Error, "store.format", "corrupt schema")
+            .no_fix("restore from a backup"),
+        Vec::new(),
+    );
+    let warn = walked(
+        "store:stale",
+        Verdict::found(Status::Warning, "store.leftovers", "leftover bytes")
+            .no_fix("inspect the store folder"),
+        Vec::new(),
+    );
+    let notice = walked(
+        "machine:docker",
+        Verdict::found(Status::Notice, "machine.provider", "not installed")
+            .no_fix("should not appear on notice"),
+        Vec::new(),
+    );
+    let ok = walked("store:good", Verdict::ok(), Vec::new());
+    let report = report(walked("home", Verdict::ok(), vec![err, warn, notice, ok]));
+    let short = answer::short(&report, &argv);
+    assert!(short.get("machines").is_none(), "{short:?}");
+    let broken = entry(&short, "stores", 0);
+    assert_eq!(
+        broken.get_text("no_fix_reason"),
+        Some("restore from a backup"),
+        "{broken:?}"
+    );
+    let stale = entry(&short, "stores", 1);
+    assert_eq!(
+        stale.get_text("no_fix_reason"),
+        Some("inspect the store folder"),
+        "{stale:?}"
+    );
+    // only the error and warning stores appear; ok and notice are omitted
+    let Some(SdkValue::List(stores)) = short.get("stores") else {
+        panic!("{short:?}");
+    };
+    assert_eq!(stores.len(), 2, "{short:?}");
+    // a leaf notice root still answers {"ok": true} with no no_fix_reason
+    let notice_root = report_notice();
+    assert_eq!(
+        answer::short(&notice_root, &argv),
+        SdkValue::map([("ok", SdkValue::Bool(true))])
+    );
+}
+
+fn report_notice() -> Report {
+    report(walked(
+        "machine:docker",
+        Verdict::found(Status::Notice, "machine.provider", "not installed")
+            .no_fix("should not appear on notice"),
+        Vec::new(),
+    ))
 }
 
 // ---- long ----

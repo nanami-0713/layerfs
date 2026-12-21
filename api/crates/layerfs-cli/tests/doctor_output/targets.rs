@@ -201,12 +201,15 @@ fn wrong_command_lines_are_usage_errors_without_effects() {
         &["store", "doctor", "shop", "--integrity"],
         &["sandbox", "doctor", "a", "b"],
         &["backup", "doctor", "r2", "--write-test"],
-        &["backup", "doctor", "r2", "--progress"],
     ] {
         let out = layerfs(&root, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
         assert!(!root.exists(), "{args:?} made a home");
     }
+    // `backup doctor --progress` is valid and reaches dispatch (NotFound, not usage error 2)
+    let out = layerfs(&root, &["backup", "doctor", "r2", "--progress"]);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    assert!(!root.exists(), "backup doctor --progress made a home");
 }
 
 #[test]

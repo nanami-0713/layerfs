@@ -45,7 +45,8 @@ never both.
 
 Short form (default): `{"ok":true}` when every node is `ok` or `notice`;
 otherwise the nested path to each node that is not, each with `status`,
-`check`, `message` and `fix`.
+`check`, `message` and either `fix` (when a proven remedy exists) or
+`no_fix_reason` (on `error` or `warning` without a proven remedy).
 
 Long form (`--detail`): every walked node with its own `status`, `rollup`
 on each node with children, `evidence`, `remedy` or `no_fix_reason`,
@@ -64,9 +65,11 @@ on each node with children, `evidence`, `remedy` or `no_fix_reason`,
       "no_fix_reason": "removing the Sandbox leaves its mount holder" } ] }
 ```
 
-`--text` prints one line per node that is not `ok`, with its fix, then the
-counts. `answer::short` and `answer::long` make the two forms; the shell
-line comes from the call table in `layerfs-api` (`Argv`), above inspect.
+`--text` prints one line per node that is not `ok`, with `fix: <command>`
+when a proven remedy exists or `guidance: <no_fix_reason>` when only prose
+recovery guidance exists, then the counts. `answer::short` and `answer::long`
+make the two forms; the shell line comes from the call table in `layerfs-api`
+(`Argv`), above inspect.
 
 ## Exit codes and `--fail-on`
 
@@ -133,9 +136,11 @@ A remedy is a declared entry, never free text.
 | `project.manifest`: a missing manifest in the home's record (Ephemeral-AI-Lab/layerfs#749) | no call restores it |
 | `project.manifest`: a missing or incomplete entry on the machine a sqlite Store is on (a Store moved there before `store move` wrote the entries) | no proof test yet; the reason names `layerfs store move <store> <machine>` to the machine the Store is already on, which rebuilds the entries from the Store file there (a Workspace mount of the project there writes its entry too) |
 | `daemon.store_session` | `sandbox remove` of that Sandbox leaves its mount holder, which the `store.mount_holders` remedy then settles |
-| `store.leftovers`: a dead owner's `op` or a leftover of an ended operation | no proof test yet; the reason names `layerfs store compact <store>`, which settles the operation and deletes every leftover (the doctor does neither) |
 
-The `store.mount_holders` remedy runs `store repair-mount-holders
+Proven remedies in `PROOFS` include `store.mount_holders`,
+`sandbox.remove_dangling` (`sandbox.remove`), `store.leftovers.compact`
+(`store.compact`), and `store.format.upgrade` (`store.upgrade`). The
+`store.mount_holders` remedy runs `store repair-mount-holders
 <store>/<project> <branch> settle --op <op> --expect-dead`, then `release`
 with the same option. Each step uses the current admission evidence and
 refuses `Conflict` if the holder can no longer be proved dead. Its safety
